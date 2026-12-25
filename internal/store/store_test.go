@@ -1,0 +1,408 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/court-vision/moxie/internal/contract"
+)
+
+// The tests run as the role that the service has, on the schema as the backend's migration makes it: CI and the README
+// say how. TEST_ADMIN_URL is the owner, who empties the tables.
+func open(t *testing.T) (*Store, *pgxpool.Pool) {
+	t.Helper()
+	url, admin := os.Getenv("TEST_DATABASE_URL"), os.Getenv("TEST_ADMIN_URL")
+	if url == "" || admin == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("TEST_DATABASE_URL and TEST_ADMIN_URL have to be set in CI")
+		}
+		t.Skip("TEST_DATABASE_URL and TEST_ADMIN_URL are not set")
+	}
+	ctx := context.Background()
+	owner, err := pgxpool.New(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	if _, err := owner.Exec(ctx, `TRUNCATE ops.metrics, ops.metric_points, ops.metric_days, ops.alerts`); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s, owner
+}
+
+func one[T any](t *testing.T, db *pgxpool.Pool, sql string, args ...any) T {
+	t.Helper()
+	var v T
+	if err := db.QueryRow(context.Background(), sql, args...).Scan(&v); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return v
+}
+
+// now is a time of day that a minute or two before is still the same day.
+func now() time.Time { return time.Now().UTC().Truncate(time.Second) }
+
+func point(metric, subject string, outcome contract.Outcome, at time.Time) contract.Point {
+	return contract.Point{ID: uuid.New(), At: at, Metric: metric, Subject: subject, Outcome: outcome}
+}
+
+func (s *Store) mustTake(t *testing.T, points ...contract.Point) Took {
+	t.Helper()
+	took, err := s.Take(context.Background(), contract.Points{Service: "backend", Points: points})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return took
+}
+
+func (s *Store) mustSay(t *testing.T, metrics ...contract.Metric) map[string]float64 {
+	t.Helper()
+	shares, err := s.Declare(context.Background(), contract.Metrics{Service: "backend", Metrics: metrics})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return shares
+}
+
+func inARow(level contract.Level, count int, across string) contract.Rule {
+	return contract.Rule{Kind: contract.InARow, Count: count, Across: across, Level: level, Title: "Moves fail", Do: "Look."}
+}
+
+func TestABatchSentTwiceIsKeptOnce(t *testing.T) {
+	s, db := open(t)
+	value := 120.0
+	p := point("api.request", "GET /v1/teams", contract.OK, now())
+	p.Value, p.StandsFor, p.Labels, p.Detail = &value, 10, map[string]string{"team": "25"}, json.RawMessage(`{"db": 12}`)
+	q := point("api.request", "GET /v1/teams", contract.Failed, now())
+	q.Why = "a timeout"
+
+	if took := s.mustTake(t, p, q); took.Saved != 2 || took.Known != 0 {
+		t.Errorf("first: %+v", took)
+	}
+	r := point("api.request", "GET /v1/teams", contract.Refused, now())
+	if took := s.mustTake(t, p, q, r, r); took.Saved != 1 || took.Known != 3 {
+		t.Errorf("again, with one more that is in it twice: %+v", took)
+	}
+	if n := one[int](t, db, `SELECT count(*) FROM ops.metric_points`); n != 3 {
+		t.Errorf("%d points", n)
+	}
+	total := one[string](t, db, `SELECT concat_ws(' ', points, ok, refused, failed, "values", total, longest, buckets) FROM ops.metric_days`)
+	if total != `12 10 1 1 10 1200 120 {"b55": 10}` {
+		t.Errorf("the day's total is %s", total)
+	}
+	kept := one[string](t, db, `SELECT concat_ws(' ', labels->>'team', detail->>'db', stands_for) FROM ops.metric_points WHERE value IS NOT NULL`)
+	if kept != "25 12 10" {
+		t.Errorf("kept %s", kept)
+	}
+}
+
+func TestADayOfItsOwn(t *testing.T) {
+	s, db := open(t)
+	today := now()
+	took := s.mustTake(t,
+		point("m", "", contract.OK, today),
+		point("m", "", contract.OK, today.Add(-24*time.Hour)),
+		point("m", "", contract.OK, today.Add(-6*24*time.Hour)),
+		point("m", "", contract.OK, today.Add(-8*24*time.Hour)), // too old
+		point("m", "", contract.OK, today.Add(time.Hour)))       // not yet
+	if took.Saved != 3 || took.LeftOut != 2 {
+		t.Errorf("%+v", took)
+	}
+	if n := one[int](t, db, `SELECT count(*) FROM ops.metric_days`); n != 3 {
+		t.Errorf("%d days", n)
+	}
+	if n := one[int](t, db, `SELECT count(DISTINCT tableoid) FROM ops.metric_points`); n != 3 {
+		t.Errorf("%d tables", n)
+	}
+}
+
+func TestWhatPostgresCantKeepIsKeptWithoutIt(t *testing.T) {
+	s, db := open(t)
+	bad := point("m", "a\x00b", contract.Failed, now())
+	bad.Why = strings.Repeat("é", 900)
+	bad.Detail = json.RawMessage(`{"a": "x\u0000y", "b": "\ud800", "in": [{"c\u0000": "\u0000"}], "id": 9007199254740993, "text": "\\u0000"}`)
+	bad.Labels = map[string]string{"team": strings.Repeat("9", 500)}
+	long := point("m", "long", contract.OK, now())
+	long.Detail = json.RawMessage(`"` + strings.Repeat("x", 20_000) + `"`)
+	if took := s.mustTake(t, bad, long, point("m", "fine", contract.OK, now())); took.Saved != 3 {
+		t.Errorf("%+v", took)
+	}
+	if n := one[int](t, db, `SELECT length(why) FROM ops.metric_points WHERE subject = 'ab'`); n != 500 {
+		t.Errorf("the reason has %d characters", n)
+	}
+	kept := one[string](t, db, `SELECT concat_ws(' ', detail->>'a', detail->>'b', detail->'in'->0->>E'c\uFFFD', detail->>'id', detail->>'text')
+		FROM ops.metric_points WHERE subject = 'ab'`)
+	if kept != "x\uFFFDy \uFFFD \uFFFD 9007199254740993 \\u0000" {
+		t.Errorf("the detail is %q", kept)
+	}
+	if d := one[string](t, db, `SELECT detail->>'left_out' FROM ops.metric_points WHERE subject = 'long'`); d != "20002 bytes" {
+		t.Errorf("the long detail is %q", d)
+	}
+}
+
+func TestAnAlertOpensOnceAndCloses(t *testing.T) {
+	s, db := open(t)
+	ctx := context.Background()
+	s.mustSay(t, contract.Metric{Name: "espn.move", About: "a move", Rules: []contract.Rule{inARow(contract.Critical, 2, "team")}})
+	at := now().Add(-10 * time.Minute)
+	fail := func(team, why string) contract.Point {
+		at = at.Add(time.Second)
+		p := point("espn.move", "pickup", contract.Failed, at)
+		p.Labels, p.Why = map[string]string{"team": team}, why
+		return p
+	}
+	if s.mustTake(t, fail("25", "no"), fail("25", "no"), fail("25", "no")).Changed {
+		t.Error("one team's failures opened it")
+	}
+	refused := fail("24", "roster is full")
+	refused.Outcome = contract.Refused
+	if s.mustTake(t, refused).Changed {
+		t.Error("an ordinary no opened it")
+	}
+	second := fail("24", "ESPN gave no reason")
+	second.Subject = "lineup" // across teams, whatever the subject
+	if !s.mustTake(t, second).Changed {
+		t.Fatal("a second team's failure didn't open it")
+	}
+	if s.mustTake(t, fail("23", "again"), fail("25", "again")).Changed {
+		t.Error("more of the same is news")
+	}
+	untold, err := s.Untold(ctx)
+	if err != nil || len(untold) != 1 {
+		t.Fatalf("%v %+v", err, untold)
+	}
+	if a := untold[0]; a.Failures != 6 || a.Why != "again" || a.ClosedAt != nil || a.Do != "Look." {
+		t.Errorf("%+v", a)
+	}
+	if err := s.Told(ctx, untold[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another build of us, after a deploy
+	s2, err := Open(ctx, os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if s2.mustTake(t, fail("25", "still")).Changed {
+		t.Error("a deploy made it news again")
+	}
+	if untold, _ = s2.Untold(ctx); len(untold) != 0 {
+		t.Errorf("a deploy tells it again: %+v", untold)
+	}
+
+	// A failure from an hour before, which comes late, isn't part of it
+	before := one[int](t, db, `SELECT failures FROM ops.alerts`)
+	s.mustTake(t, point("espn.move", "pickup", contract.Failed, at.Add(-time.Hour)))
+	if after := one[int](t, db, `SELECT failures FROM ops.alerts`); after != before {
+		t.Errorf("%d failures became %d", before, after)
+	}
+
+	// A success that happened before the last failure, and comes late, doesn't close it
+	late := point("espn.move", "pickup", contract.OK, at.Add(-500*time.Millisecond))
+	if s.mustTake(t, late).Changed {
+		t.Error("an older success closed it")
+	}
+	at = at.Add(time.Second)
+	if !s.mustTake(t, point("espn.move", "auto", contract.OK, at)).Changed {
+		t.Error("a success didn't close it")
+	}
+	untold, _ = s.Untold(ctx)
+	if len(untold) != 1 || untold[0].ClosedAt == nil {
+		t.Fatalf("nobody is told that it recovered: %+v", untold)
+	}
+	_ = s.Told(ctx, untold[0].ID, true)
+	if untold, _ = s.Untold(ctx); len(untold) != 0 {
+		t.Errorf("told twice: %+v", untold)
+	}
+	if n := one[int](t, db, `SELECT count(*) FROM ops.alerts`); n != 1 {
+		t.Errorf("%d alerts", n)
+	}
+}
+
+func TestOneThatWasOverBeforeItCouldBeTold(t *testing.T) {
+	s, _ := open(t)
+	s.mustSay(t, contract.Metric{Name: "m", About: "a thing", Rules: []contract.Rule{inARow(contract.Critical, 1, "")}})
+	at := now()
+	for subject, ago := range map[string]time.Duration{"today": time.Minute, "before": 25 * time.Hour} {
+		s.mustTake(t, point("m", subject, contract.Failed, at.Add(-ago-2*time.Second)))
+		s.mustTake(t, point("m", subject, contract.OK, at.Add(-ago)))
+	}
+	untold, err := s.Untold(context.Background())
+	if err != nil || len(untold) != 1 || untold[0].Subject != "today" || untold[0].ClosedAt == nil {
+		t.Errorf("%v %+v", err, untold)
+	}
+}
+
+// What a row of points comes to, oldest first and all in one batch: "x" failed, "." went well, "r" was refused, and any
+// other letter is a failure of that team.
+func TestWhenAnAlertOpens(t *testing.T) {
+	three, teams := inARow(contract.Warning, 3, ""), inARow(contract.Warning, 2, "team")
+	for _, c := range []struct {
+		name     string
+		rule     contract.Rule
+		row      string
+		opens    bool
+		failures int
+		since    int // which point it says that it started with
+	}{
+		{"two are not three", three, ".xx", false, 0, 0},
+		{"three are", three, ".xxx", true, 3, 1},
+		{"all five of them are counted", three, ".xxxxx", true, 5, 1},
+		{"one that was refused is neither", three, ".xxrx", true, 3, 1},
+		{"one that went well starts it over", three, "xx.xx", false, 0, 0},
+		{"it went well last", three, "xxx.", false, 0, 0},
+		{"one team again and again is one", teams, "aaaa", false, 0, 0},
+		{"two teams", teams, "aab", true, 3, 0},
+		{"one that went well in between", teams, "a.b", false, 0, 0},
+		{"the other team long before", teams, "b" + strings.Repeat("a", 400), true, 401, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, db := open(t)
+			s.mustSay(t, contract.Metric{Name: "m", About: "a thing", Rules: []contract.Rule{c.rule}})
+			start := now().Add(-time.Hour)
+			var points []contract.Point
+			for i, letter := range c.row {
+				p := point("m", "", contract.Failed, start.Add(time.Duration(i)*time.Second))
+				switch letter {
+				case '.':
+					p.Outcome = contract.OK
+				case 'r':
+					p.Outcome = contract.Refused
+				case 'x':
+				default:
+					p.Labels = map[string]string{"team": string(letter)}
+				}
+				points = append(points, p)
+			}
+			if opened := s.mustTake(t, points...).Changed; opened != c.opens {
+				t.Fatalf("opened: %v", opened)
+			}
+			if !c.opens {
+				return
+			}
+			if n := one[int](t, db, `SELECT failures FROM ops.alerts`); n != c.failures {
+				t.Errorf("%d failures", n)
+			}
+			if at := one[time.Time](t, db, `SELECT opened_at FROM ops.alerts`); !at.Equal(points[c.since].At) {
+				t.Errorf("since %s, not %s", at, points[c.since].At)
+			}
+		})
+	}
+}
+
+func TestEachSubjectByItselfAndAWarningThatComesBack(t *testing.T) {
+	s, db := open(t)
+	s.mustSay(t, contract.Metric{Name: "job.run", About: "a job", Rules: []contract.Rule{inARow(contract.Warning, 2, "")}})
+	at := now().Add(-time.Hour)
+	next := func(subject string, outcome contract.Outcome) contract.Point {
+		at = at.Add(time.Second)
+		return point("job.run", subject, outcome, at)
+	}
+	s.mustTake(t, next("a", contract.Failed), next("b", contract.Failed), next("a", contract.OK), next("b", contract.Failed))
+	if subject := one[string](t, db, `SELECT string_agg(subject, ',') FROM ops.alerts`); subject != "b" {
+		t.Errorf("opened for %s", subject)
+	}
+	s.mustTake(t, next("b", contract.OK), next("b", contract.Failed), next("b", contract.Failed))
+	if n := one[int](t, db, `SELECT count(*) FROM ops.alerts WHERE closed_at IS NULL`); n != 1 {
+		t.Errorf("a batch that ends in failures leaves %d open", n)
+	}
+	s.mustTake(t, next("b", contract.OK))
+	s.mustTake(t, next("b", contract.Failed), next("b", contract.Failed))
+	if quiet := one[string](t, db, `SELECT string_agg(quiet::text, ',' ORDER BY id) FROM ops.alerts`); quiet != "false,true" {
+		t.Errorf("quiet: %s", quiet)
+	}
+	if untold, _ := s.Untold(context.Background()); len(untold) != 0 {
+		t.Errorf("a warning is sent at once: %+v", untold)
+	}
+}
+
+func TestWhatAServiceMeasures(t *testing.T) {
+	s, db := open(t)
+	ctx := context.Background()
+	m := contract.Metric{Name: "m", About: "a thing", Rules: []contract.Rule{inARow(contract.Critical, 1, "")}}
+	s.mustSay(t, m, contract.Metric{Name: "n", About: "another"})
+	took := s.mustTake(t, point("m", "a", contract.Failed, now()), point("never.said", "", contract.Failed, now()))
+	if len(took.Unsaid) != 1 || took.Unsaid[0] != "never.said" {
+		t.Errorf("unsaid: %v", took.Unsaid)
+	}
+	if _, err := s.Declare(ctx, contract.Metrics{Service: "backend", Adds: true, Metrics: []contract.Metric{{Name: "never.said", About: "said late"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := one[int](t, db, `SELECT count(*) FROM ops.metrics WHERE gone_at IS NULL`); n != 3 {
+		t.Errorf("adding one leaves %d", n)
+	}
+	if n := one[int](t, db, `SELECT count(*) FROM ops.alerts WHERE closed_at IS NULL`); n != 1 {
+		t.Error("adding one closed another's alert")
+	}
+	if _, err := db.Exec(ctx, `UPDATE ops.metrics SET share = 0.25`); err != nil {
+		t.Fatal(err)
+	}
+	m.Rules[0].Title = "Another wording"
+	// Only one without a rule: a rule needs every success
+	if shares := s.mustSay(t, m, contract.Metric{Name: "n", About: "another"}); len(shares) != 1 || math.Abs(shares["n"]-0.25) > 1e-6 {
+		t.Errorf("saying it again changed its share: %v", shares)
+	}
+	if took := s.mustTake(t, point("m", "b", contract.Refused, now())); len(took.Shares) != 1 || took.Shares["n"] == 0 {
+		t.Errorf("the shares that who sends hears: %v", took.Shares)
+	}
+	s.mustSay(t, m)
+	// It is off the list, and something still sends it: it is asked for again, and judged as before
+	if took := s.mustTake(t, point("n", "", contract.OK, now())); len(took.Unsaid) != 1 || len(took.Shares) != 0 {
+		t.Errorf("one that is gone: %+v", took)
+	}
+	if gone := one[string](t, db, `SELECT string_agg(name, ',' ORDER BY name) FROM ops.metrics WHERE gone_at IS NOT NULL`); gone != "n,never.said" {
+		t.Errorf("gone: %s", gone)
+	}
+	if n := one[int](t, db, `SELECT count(*) FROM ops.alerts WHERE closed_at IS NULL`); n != 1 {
+		t.Error("a new wording closed the alert")
+	}
+	m.Rules = nil
+	s.mustSay(t, m)
+	if by := one[string](t, db, `SELECT closed_by FROM ops.alerts`); by != "rule gone" {
+		t.Errorf("closed by %s", by)
+	}
+	if untold, _ := s.Untold(ctx); len(untold) != 0 {
+		t.Errorf("that is no recovery: %+v", untold)
+	}
+	m.Rules = []contract.Rule{inARow(contract.Critical, 1, "")}
+	s.mustSay(t, m)
+	s.mustSay(t) // an older build came back for a moment, without it
+	if took := s.mustTake(t, point("m", "a", contract.Failed, now())); !took.Changed || len(took.Unsaid) != 1 {
+		t.Errorf("a failure of one that is off the list: %+v", took)
+	}
+}
+
+func TestTheRoleCanDoNothingElse(t *testing.T) {
+	s, _ := open(t)
+	s.mustTake(t, point("m", "", contract.OK, now()))
+	for _, sql := range []string{
+		`DELETE FROM ops.metric_points`, `UPDATE ops.metric_points SET why = 'x'`, `DROP TABLE ops.alerts`,
+		`CREATE TABLE ops.mine (id int)`, `DELETE FROM ops.alerts`, `SELECT ops.metric_points_day('2020-01-01')`,
+	} {
+		if _, err := s.pool.Exec(context.Background(), sql); err == nil {
+			t.Errorf("may: %s", sql)
+		}
+	}
+}
+
+func TestBucket(t *testing.T) {
+	for value, want := range map[float64]string{0: "0", -3: "0", 1: "b0", 1.05: "b0", 2: "b8", 100: "b53", 0.5: "b-8"} {
+		if got := Bucket(value); got != want {
+			t.Errorf("%v is in %s, not %s", value, got, want)
+		}
+	}
+}
