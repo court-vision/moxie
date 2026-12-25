@@ -1,5 +1,5 @@
-github.com/court-vision/typestry/go v0.0.0-20261225085552-dfd7c7c50fa2 h1:bKSez4li6kHCAPySyD7fXQx9wD13EnrBY/s65axW7dU=
-github.com/court-vision/typestry/go v0.0.0-20261225085552-dfd7c7c50fa2/go.mod h1:AcxEgo5JK904q3CrGEbJPTJdstdiOu9YNLAwhbB12KQ=
+github.com/court-vision/typestry/go v0.0.0-20261225091741-f54c820af892 h1:slS9WVlVvBKud8hqFgP3OkYm9lk4IBMu9u7YQhYohQM=
+github.com/court-vision/typestry/go v0.0.0-20261225091741-f54c820af892/go.mod h1:AcxEgo5JK904q3CrGEbJPTJdstdiOu9YNLAwhbB12KQ=
 github.com/danielgtaylor/huma/v2 v2.41.0 h1:LqEFny+YOmAsLMxXa5mfT9sHAjhOd65pihHU49NOgYU=
 github.com/danielgtaylor/huma/v2 v2.41.0/go.mod h1:qScIxkbYjBqNOg21sN4nhT69CC9X8ydMr+/OdJSWqW8=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
