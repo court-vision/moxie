@@ -43,11 +43,15 @@ type phone struct {
 	mu  sync.Mutex
 	got []notify.Message
 	err error
+	not int // the one user it doesn't reach
 }
 
 func (p *phone) Send(_ context.Context, m notify.Message) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.not != 0 && int(m.UserID) == p.not {
+		return errors.New("502")
+	}
 	if p.err == nil {
 		p.got = append(p.got, m)
 	}
@@ -216,6 +220,23 @@ func TestAnOutageIsToldOnce(t *testing.T) {
 			synctest.Wait()
 		}
 		if want := open + " " + key(since, "closed"); p.keys() != want {
+			t.Errorf("told: %s, not %s", p.keys(), want)
+		}
+	})
+}
+
+func TestWhoeverHeardOfAnOutageHearsThatItIsOver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &phone{not: 12}
+		o := &Outage{Sender: p, Owners: []int{11, 12}, Log: zerolog.Nop(), After: 0, Now: time.Now}
+		since := time.Now()
+		o.On(errors.New("connection refused"))
+		synctest.Wait()
+		p.not = 0
+		o.Over()
+		synctest.Wait()
+		closed := key(since, "closed")
+		if want := key(since, "open") + " " + closed + " " + closed; p.keys() != want {
 			t.Errorf("told: %s, not %s", p.keys(), want)
 		}
 	})

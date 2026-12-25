@@ -65,6 +65,7 @@ The types come from [typestry](https://github.com/court-vision/typestry), as its
   twice. More failures add to its count. The next thing that goes well closes it.
 - A critical one is sent at once, and so is the word that it recovered. If the notification service doesn't answer, this
   tries again, up to a minute apart, and the next build takes over what this one didn't get to.
+  One that was over before it could be told is told as over, for a day.
 - A warning is kept for the morning, and stays quiet when it comes back within a day.
 - When nothing can be saved for 45 seconds, the owners hear that too. It is the one alert that is kept in memory.
 
@@ -97,8 +98,8 @@ with metrics_client.recording() as points:      # in a test
     ...
 ```
 
-Without an address it keeps nothing, so a test or a local run needs no setting. It also pins typestry, at a commit that has
-this contract.
+Without an address it keeps nothing, so a test or a local run needs no setting. It needs `typestry` too, at a commit that has
+the contract `metrics`: the service pins that one itself, since it may read other contracts from it.
 
 ## Running it
 

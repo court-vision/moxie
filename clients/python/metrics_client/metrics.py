@@ -19,7 +19,7 @@ from metrics_client import client
 log = logging.getLogger("metrics_client")
 
 NAME = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9_]+)*")
-LONGEST_NAME = 64
+LONGEST = {"name": 64, "about": 300, "subject": 64, "unit": 16, "across": 64, "title": 120, "do": 500}     # as the contract has it
 
 
 def in_a_row(count: int, *, level: metrics.Level, title: str, do: str, across: Optional[str] = None) -> metrics.Rule:
@@ -37,7 +37,7 @@ class Metric:
 
     def __init__(self, name: str, about: str, *, subject: str = "", unit: str = "",
                  alert: metrics.Rule | Sequence[metrics.Rule] = ()) -> None:
-        if not NAME.fullmatch(name) or len(name) > LONGEST_NAME:
+        if not NAME.fullmatch(name):
             raise ValueError(f"{name!r} is not a metric's name: lower-case words with dots between, such as job.run")
         self.name = name
         self.subject = subject
@@ -49,6 +49,11 @@ class Metric:
         rules = [alert] if isinstance(alert, dict) else list(alert)
         if rules:
             self.said["rules"] = rules
+        # The proxy refuses a list with one of these too long in it, and then no rule of the service is looked at
+        for said in (self.said, *rules):
+            for what, most in LONGEST.items():
+                if len(said.get(what, "")) > most:
+                    raise ValueError(f"{name}: its `{what}` is longer than {most} characters")
         client.know(self.said)
 
     def ok(self, *, value: Optional[float] = None, detail: Any = None, at: Optional[datetime] = None, **labels: Any) -> None:
@@ -75,6 +80,7 @@ class Metric:
     def _point(self, outcome: metrics.Outcome, why: Optional[str], value: Optional[float], detail: Any,
                at: Optional[datetime], labels: dict[str, Any]) -> metrics.Point:
         when = at or datetime.now(timezone.utc)
+        number = _number(value)
         if when.tzinfo is None:
             raise ValueError("`at` has no time zone")
         point: metrics.Point = {"id": str(uuid.uuid4()), "at": when.isoformat(), "metric": self.name, "outcome": outcome}
@@ -84,8 +90,8 @@ class Metric:
             point["labels"] = said
         if why:
             point["why"] = why
-        if value is not None and math.isfinite(value):
-            point["value"] = float(value)
+        if number is not None:
+            point["value"] = number
         if detail is not None:
             point["detail"] = _plain(detail)
         return point
@@ -97,9 +103,14 @@ class Check(Metric):
     def __call__(self, right: object, *, saw: Optional[float] = None, why: Optional[str] = None, detail: Any = None,
                  **labels: Any) -> bool:
         """Records it, and hands back whether it was right, so it can stand in an `if`. `saw` is the number it went by."""
-        passed = bool(right)
-        said = None if passed else why or ("it isn't so" if saw is None else f"saw {saw:g}")
-        self._add("ok" if passed else "failed", said, saw, detail, None, labels)
+        try:
+            passed = bool(right)
+        except Exception as odd:  # neither true nor false, such as an array
+            passed, why = False, f"it can't be told: {odd}"
+        if not passed and not why:
+            number = _number(saw)
+            why = "it isn't so" if number is None else f"saw {number:g}"
+        self._add("ok" if passed else "failed", None if passed else why, saw, detail, None, labels)
         return passed
 
 
@@ -114,7 +125,20 @@ def check(name: str, about: str, *, level: metrics.Level, do: str, subject: str 
           title: Optional[str] = None, in_a_row_of: int = 1) -> Check:
     """Declares a check: a metric whose first failure is an alert, or a few in a row."""
     return Check(name, about, subject=subject, unit=unit, alert=in_a_row(
-        in_a_row_of, level=level, title=title or f"Not so: {about[:1].lower()}{about[1:]}", do=do))
+        in_a_row_of, level=level, title=title or _cut(f"Not so: {about[:1].lower()}{about[1:]}", LONGEST["title"]), do=do))
+
+
+def _cut(text: str, most: int) -> str:
+    return text if len(text) <= most else text[:most - 1] + "…"
+
+
+def _number(value: Any) -> Optional[float]:
+    """The value as JSON has a number, if it is one."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _plain(detail: Any) -> Any:

@@ -26,9 +26,10 @@ type Outage struct {
 
 	mu      sync.Mutex
 	since   time.Time
-	told    bool
+	tried   bool // somebody may have heard of it
+	told    bool // everybody has
 	telling bool
-	owed    []time.Time // outages that were told and are over, which nobody could be told yet
+	owed    []time.Time // outages that are over, and that somebody is still to hear that of
 	again   time.Time   // when to try those again
 }
 
@@ -46,7 +47,7 @@ func (o *Outage) On(why error) {
 	if o.told || o.telling || now.Sub(o.since) < o.After || o.Sender == nil || len(o.Owners) == 0 {
 		return
 	}
-	o.telling = true
+	o.telling, o.tried = true, true
 	since := o.since
 	go o.open(since, notify.Message{
 		Key: key(since, "open"), By: notifier.WayPush, Tag: key(since, ""), URL: o.Page,
@@ -61,10 +62,10 @@ func (o *Outage) On(why error) {
 func (o *Outage) Over() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.told {
+	if o.tried {
 		o.owed = append(o.owed, o.since)
 	}
-	o.since, o.told = time.Time{}, false
+	o.since, o.tried, o.told = time.Time{}, false, false
 	o.settle()
 }
 
@@ -80,14 +81,12 @@ func (o *Outage) settle() {
 func (o *Outage) open(since time.Time, m notify.Message) {
 	went := o.send(m) == nil
 	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.telling = false
-	ended := !o.since.Equal(since) // it was over before this went out
-	o.told = went && !ended
-	if went && ended {
-		o.owed = append(o.owed, since)
-		o.settle()
+	if o.since.Equal(since) {
+		o.told = went
 	}
-	o.mu.Unlock()
+	o.settle() // it may have ended before this went out
 }
 
 func (o *Outage) over(since time.Time) {

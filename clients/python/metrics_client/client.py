@@ -21,7 +21,7 @@ from collections import deque
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import ValidationError
 from typestry import Route, metrics
@@ -92,6 +92,7 @@ class Client:
                 log.warning("metrics_left_at_the_end: %d points", len(self._queue))
             self._post = None
             self._queue.clear()
+            self._sending = 0       # an answer may still come, and then there is nothing of it left to let go of
 
     def know(self, metric: metrics.Metric) -> None:
         with self._changed:
@@ -247,6 +248,16 @@ def _lost(count: int) -> metrics.Point:
             "value": float(count), "why": f"{count} points were let go of"}
 
 
+class _Stays(urllib.request.HTTPRedirectHandler):
+    """Follows nothing: the token would go along to wherever it is sent."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+_open = urllib.request.build_opener(_Stays).open
+
+
 def posts_to(url: str, token: str) -> Post:
     """Posts to the metrics proxy. What is worth another try is an OSError, and any other no is Refused."""
     base = url.rstrip("/")
@@ -255,7 +266,7 @@ def posts_to(url: str, token: str) -> Post:
         request = urllib.request.Request(base + path, data=body, method="POST", headers={
             "Authorization": f"Bearer {token}", "Content-Type": "application/json", "Content-Encoding": "gzip"})
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            with _open(request, timeout=TIMEOUT) as response:
                 return response.read()
         except urllib.error.HTTPError as no:
             with no:

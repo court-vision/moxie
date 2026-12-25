@@ -58,13 +58,17 @@ func (t *Teller) Wait() { t.done.Wait() }
 
 func (t *Teller) run(ctx context.Context) {
 	defer t.done.Done()
+	refused := map[string]bool{} // by key: these aren't asked again until something wakes this
 	for try := 0; ; {
-		all := t.tell(ctx)
+		all := t.tell(ctx, refused)
 		t.mu.Lock()
 		if (all && !t.again) || ctx.Err() != nil {
 			t.running = false
 			t.mu.Unlock()
 			return
+		}
+		if t.again {
+			clear(refused)
 		}
 		t.again = false
 		t.mu.Unlock()
@@ -82,7 +86,7 @@ func (t *Teller) run(ctx context.Context) {
 }
 
 // tell goes through what is untold once, and says whether all of it went out.
-func (t *Teller) tell(ctx context.Context) bool {
+func (t *Teller) tell(ctx context.Context, refused map[string]bool) bool {
 	alerts, err := t.Alerts.Untold(ctx)
 	if err != nil {
 		t.Log.Error().Err(err).Msg("untold_alerts_unreadable")
@@ -95,10 +99,14 @@ func (t *Teller) tell(ctx context.Context) bool {
 		if closed {
 			message = Closed(a, t.Page)
 		}
+		if refused[message.Key] {
+			continue
+		}
 		if err := SendToAll(ctx, t.Sender, t.Owners, message); err != nil {
 			t.Log.Error().Err(err).Int64("alert", a.ID).Bool("closed", closed).Msg("alert_not_sent")
-			// One that is refused is left for the next time that something wakes this, or for the next build
-			all = all && errors.Is(err, ErrRefused)
+			if refused[message.Key] = errors.Is(err, ErrRefused); !refused[message.Key] {
+				all = false
+			}
 			continue
 		}
 		if err := t.Alerts.Told(ctx, a.ID, closed); err != nil {

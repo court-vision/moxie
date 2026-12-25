@@ -1,6 +1,7 @@
 """The queue and what it sends, against a proxy that is a function."""
 
 import gzip
+import http.server
 import json
 import os
 import threading
@@ -217,6 +218,47 @@ def test_the_end_sends_what_there_is_and_waits_for_nothing():
     began = time.monotonic()
     client.stop(5)
     assert time.monotonic() - began < 1
+
+
+def test_an_answer_that_comes_after_the_end(caplog: pytest.LogCaptureFixture):
+    proxy = Proxy(full=1)
+    client = started(proxy)
+    answer = threading.Event()
+
+    def slowly(nth: int) -> None:
+        answer.wait(5)
+
+    proxy.says = slowly
+    client.add(point())
+    until(lambda: proxy.asked)
+    thread = client._thread
+    assert thread
+    client.stop(0.01)
+    answer.set()
+    thread.join(5)
+    assert not thread.is_alive() and not client._queue and "metrics_not_sent" not in caplog.text
+
+
+def test_a_redirect_isnt_followed():
+    seen: list[tuple[str, Optional[str]]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            seen.append((self.path, self.headers["Authorization"]))
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+
+        do_GET = do_POST
+
+        def log_message(self, format: str, *args: Any) -> None: ...
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with pytest.raises(OSError, match="302"):
+            module.posts_to(f"http://127.0.0.1:{server.server_port}", "t")("/v1/points", b"")
+        server.shutdown()
+    assert seen == [("/v1/points", "Bearer t")]
 
 
 def test_before_the_start_nothing_is_kept():

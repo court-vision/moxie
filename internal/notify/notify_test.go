@@ -58,6 +58,7 @@ type phone struct {
 	got  []Message
 	at   []time.Time
 	says func(try int) error
+	by   func(Message) error
 	tr   int
 }
 
@@ -68,6 +69,11 @@ func (p *phone) Send(_ context.Context, m Message) error {
 	p.at = append(p.at, time.Now())
 	if p.says != nil {
 		if err := p.says(p.tr); err != nil {
+			return err
+		}
+	}
+	if p.by != nil {
+		if err := p.by(m); err != nil {
 			return err
 		}
 	}
@@ -114,6 +120,35 @@ func TestARefusalIsNotAskedAgain(t *testing.T) {
 		tl.Wait()
 		if len(p.at) != 1 || len(f.alerts) != 1 {
 			t.Errorf("asked %d times, %d left", len(p.at), len(f.alerts))
+		}
+	})
+}
+
+func TestARefusalWaitsForNews(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &table{alerts: map[int64]store.Alert{1: alert(1), 2: alert(2)}}
+		p := &phone{}
+		asked := 0
+		p.by = func(m Message) error {
+			if m.Key == "moxie/alert-1-open" {
+				asked++
+				return ErrRefused
+			}
+			if p.tr < 8 {
+				return errors.New("502")
+			}
+			return nil
+		}
+		tl := teller(f, p, 11)
+		tl.Wake(t.Context())
+		tl.Wait()
+		if asked != 1 || len(p.got) != 1 {
+			t.Errorf("asked %d times about the one that is refused, and sent %d", asked, len(p.got))
+		}
+		tl.Wake(t.Context())
+		tl.Wait()
+		if asked != 2 {
+			t.Errorf("woken again, it was asked %d times", asked)
 		}
 	})
 }

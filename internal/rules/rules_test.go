@@ -2,54 +2,27 @@ package rules
 
 import (
 	"testing"
-	"time"
 
 	"github.com/court-vision/moxie/internal/contract"
 )
 
-var noon = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
-
-// seen reads a row of points, oldest first: "x" failed, "." went well. A letter is a failure of that label.
-func seen(row string) []Seen {
-	out := make([]Seen, len(row))
-	for i, c := range row {
-		p := Seen{At: noon.Add(time.Duration(i) * time.Minute), Failed: c != '.'}
-		if c != '.' && c != 'x' {
-			p.Label = string(c)
-		}
-		out[len(row)-1-i] = p
-	}
-	return out
-}
-
-func TestInARow(t *testing.T) {
+func TestHolds(t *testing.T) {
 	three := contract.Rule{Kind: contract.InARow, Count: 3}
 	across := contract.Rule{Kind: contract.InARow, Count: 2, Across: "team"}
 	for _, c := range []struct {
-		name        string
-		rule        contract.Rule
-		row         string
-		wrong, well bool
-		run         int
+		rule contract.Rule
+		run  Run
+		want bool
 	}{
-		{"nothing yet", three, "", false, false, 0},
-		{"two are not three", three, ".xx", false, false, 2},
-		{"three are", three, ".xxx", true, false, 3},
-		{"one that went well starts it over", three, "xx.xx", false, false, 2},
-		{"it went well last", three, "xxx.", false, true, 0},
-		{"one of them failing again and again is one", across, "aaaa", false, false, 4},
-		{"two of them", across, "aab", true, false, 3},
-		{"one that went well in between", across, "a.b", false, false, 1},
+		{three, Run{}, false},
+		{three, Run{Failures: 2, Labels: 2}, false},
+		{three, Run{Failures: 3, Labels: 1}, true},
+		{across, Run{Failures: 40, Labels: 1}, false},
+		{across, Run{Failures: 2, Labels: 2}, true},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			v := Judge(c.rule, seen(c.row))
-			if v.Wrong != c.wrong || v.Well != c.well || v.Run != c.run {
-				t.Errorf("got %+v", v)
-			}
-		})
-	}
-	if v := Judge(three, seen(".xxx")); !v.Since.Equal(noon.Add(time.Minute)) || !v.Last.At.Equal(noon.Add(3*time.Minute)) {
-		t.Errorf("it started at %s and was last seen at %s", v.Since, v.Last.At)
+		if got := Holds(c.rule, c.run); got != c.want {
+			t.Errorf("%+v of %+v: %v", c.run, c.rule, got)
+		}
 	}
 }
 
@@ -66,5 +39,12 @@ func TestKey(t *testing.T) {
 	rule.Across = "team"
 	if Key("backend", "job.run", rule, "a") != Key("backend", "job.run", rule, "b") {
 		t.Error("a rule across teams goes by the subject")
+	}
+	// Neither a label nor a subject is ours to word, so one must not read as a part of the other
+	odd := rule
+	odd.Across = ":critical x"
+	rule.Across = ""
+	if Key("backend", "job.run", odd, "") == Key("backend", "job.run", rule, "x:critical ") {
+		t.Error("two problems have one name")
 	}
 }

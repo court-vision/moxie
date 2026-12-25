@@ -131,6 +131,7 @@ func run(cfg config) error {
 	log.Info().Str("port", cfg.port).Int("owners", len(cfg.owners)).Msg("moxie starting")
 	select {
 	case err := <-ended:
+		stop() // the teller lets go of its connection, which closing the database waits for
 		return err
 	case <-stopped.Done():
 	}

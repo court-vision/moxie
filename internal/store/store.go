@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -131,10 +132,11 @@ func (s *Store) makeDays(ctx context.Context, points []contract.Point) error {
 type metric struct {
 	rules []contract.Rule
 	share float64
+	gone  bool // no longer on the service's list
 }
 
 func (s *Store) metrics(ctx context.Context, tx pgx.Tx, service string) (map[string]metric, error) {
-	rows, err := tx.Query(ctx, `SELECT name, rules, share FROM ops.metrics WHERE service = $1 AND gone_at IS NULL`, service)
+	rows, err := tx.Query(ctx, `SELECT name, rules, share, gone_at IS NOT NULL FROM ops.metrics WHERE service = $1`, service)
 	if err != nil {
 		return nil, err
 	}
@@ -142,8 +144,9 @@ func (s *Store) metrics(ctx context.Context, tx pgx.Tx, service string) (map[str
 	var name string
 	var raw []byte
 	var share float64
-	_, err = pgx.ForEachRow(rows, []any{&name, &raw, &share}, func() error {
-		m := metric{share: share}
+	var gone bool
+	_, err = pgx.ForEachRow(rows, []any{&name, &raw, &share, &gone}, func() error {
+		m := metric{share: share, gone: gone}
 		if err := json.Unmarshal(raw, &m.rules); err != nil {
 			return fmt.Errorf("the rules of %s: %w", name, err)
 		}
@@ -158,17 +161,19 @@ func (s *Store) metrics(ctx context.Context, tx pgx.Tx, service string) (map[str
 func shares(known map[string]metric) map[string]float64 {
 	out := map[string]float64{}
 	for name, m := range known {
-		if m.share < 1 && len(m.rules) == 0 {
+		if m.share < 1 && len(m.rules) == 0 && !m.gone {
 			out[name] = m.share
 		}
 	}
 	return out
 }
 
+// unsaid are the metrics that aren't on the service's list. One that was on it is still judged by the rules it had: during a
+// deploy an older build can come back for a moment and take a new metric off the list.
 func unsaid(known map[string]metric, points []contract.Point) []string {
 	var out []string
 	for _, p := range points {
-		if _, said := known[p.Metric]; !said && !slices.Contains(out, p.Metric) {
+		if m, said := known[p.Metric]; (!said || m.gone) && !slices.Contains(out, p.Metric) {
 			out = append(out, p.Metric)
 		}
 	}
@@ -284,15 +289,14 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 		if len(p.failed) == 0 && !open {
 			continue // it went well and nothing was wrong
 		}
-		latest, err := s.latest(ctx, tx, service, p.metric, p.subject, p.rule)
+		last, err := s.last(ctx, tx, service, p.metric, p.subject, p.rule)
 		if err != nil {
 			return false, err
 		}
-		v := rules.Judge(p.rule, latest)
 		switch {
-		case open && v.Well:
+		case open && !last.failed:
 			_, err = tx.Exec(ctx, `UPDATE ops.alerts SET closed_at = $2, closed_by = 'well' WHERE key = $1 AND closed_at IS NULL`,
-				key, v.Last.At)
+				key, last.at)
 			changed = true
 		case open && len(p.failed) > 0:
 			// One that comes late, from before the alert opened, isn't part of it
@@ -300,14 +304,21 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 				UPDATE ops.alerts
 				SET failures = failures + (SELECT count(*) FROM unnest($2::timestamptz[]) AS late(at) WHERE late.at >= opened_at),
 				    last_at = greatest(last_at, $3), why = coalesce(nullif($4, ''), why)
-				WHERE key = $1 AND closed_at IS NULL`, key, p.failed, v.Last.At, v.Last.Why)
-		case !open && v.Wrong:
+				WHERE key = $1 AND closed_at IS NULL`, key, p.failed, last.at, last.why)
+		case !open && last.failed:
+			run, runErr := s.run(ctx, tx, service, p.metric, p.subject, p.rule)
+			if runErr != nil {
+				return false, runErr
+			}
+			if !rules.Holds(p.rule, run) {
+				continue
+			}
 			_, err = tx.Exec(ctx, `
 				INSERT INTO ops.alerts (key, service, metric, subject, level, title, what_to_do, why, opened_at, last_at, failures, quiet)
 				SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
 				       $5 = 'warning' AND EXISTS (SELECT 1 FROM ops.alerts WHERE key = $1 AND closed_at > $12)`,
-				key, service, p.metric, p.subject, string(p.rule.Level), p.rule.Title, p.rule.Do, v.Last.Why, v.Since, v.Last.At,
-				v.Run, v.Last.At.Add(-Quiet))
+				key, service, p.metric, p.subject, string(p.rule.Level), p.rule.Title, p.rule.Do, last.why, run.Since, last.at,
+				run.Failures, last.at.Add(-Quiet))
 			changed = true
 		}
 		if err != nil {
@@ -317,20 +328,44 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 	return changed, nil
 }
 
-func (s *Store) latest(ctx context.Context, tx pgx.Tx, service, metric, subject string, rule contract.Rule) ([]rules.Seen, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT at, outcome = 'failed', coalesce(labels->>$4, ''), coalesce(why, '')
+type happened struct {
+	at     time.Time
+	failed bool
+	why    string
+}
+
+// last is the latest thing that happened, by a rule. Of two at the same moment, the one that went well.
+func (s *Store) last(ctx context.Context, tx pgx.Tx, service, metric, subject string, rule contract.Rule) (happened, error) {
+	var l happened
+	err := tx.QueryRow(ctx, `
+		SELECT at, outcome = 'failed', coalesce(why, '')
 		FROM ops.metric_points
-		WHERE service = $1 AND metric = $2 AND ($5 OR subject = $3) AND outcome <> 'refused'
-		ORDER BY at DESC, id
-		LIMIT $6`, service, metric, subject, rule.Across, rule.Across != "", rules.Reads(rule))
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (seen rules.Seen, err error) {
-		err = row.Scan(&seen.At, &seen.Failed, &seen.Label, &seen.Why)
-		return seen, err
-	})
+		WHERE service = $1 AND metric = $2 AND ($4 OR subject = $3) AND outcome <> 'refused'
+		ORDER BY at DESC, outcome = 'ok' DESC
+		LIMIT 1`, service, metric, subject, rule.Across != "").Scan(&l.at, &l.failed, &l.why)
+	return l, err
+}
+
+// longestRun is where counting a run stops. It matters only to a rule that goes across a label and that one of them fails
+// again and again: nothing opens then, so each new failure counts them all.
+const longestRun = 20_000
+
+// run is what has failed since it last went well, by a rule.
+func (s *Store) run(ctx context.Context, tx pgx.Tx, service, metric, subject string, rule contract.Rule) (rules.Run, error) {
+	var r rules.Run
+	err := tx.QueryRow(ctx, `
+		SELECT count(*), count(DISTINCT label), coalesce(min(at), now())
+		FROM (
+			SELECT at, coalesce(labels->>$5, '') AS label
+			FROM ops.metric_points
+			WHERE service = $1 AND metric = $2 AND ($4 OR subject = $3) AND outcome = 'failed'
+			  AND at > coalesce((
+				SELECT max(at) FROM ops.metric_points
+				WHERE service = $1 AND metric = $2 AND ($4 OR subject = $3) AND outcome = 'ok'), '-infinity')
+			ORDER BY at DESC
+			LIMIT $6
+		) AS failed`, service, metric, subject, rule.Across != "", rule.Across, longestRun).Scan(&r.Failures, &r.Labels, &r.Since)
+	return r, err
 }
 
 // Declare makes a service's list of metrics what it says it is, or adds to it.
@@ -421,15 +456,17 @@ type Alert struct {
 	Failures int
 }
 
-// Untold are the critical alerts that nobody has heard of yet, and the ones they heard of that have closed since.
-// One that closed before anybody heard stays on the page and is told to no one.
+// Untold are the critical alerts that nobody has heard of yet, and the ones that are over and nobody has heard that. One
+// that was over before it could be told is told as over: what became of the first message may only be unknown here. After a
+// day it is no news any more, and stays on the page.
 func (s *Store) Untold(ctx context.Context) ([]Alert, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, service, metric, subject, title, what_to_do, coalesce(why, ''), opened_at, last_at, closed_at, failures
 		FROM ops.alerts
 		WHERE level = 'critical'
 		  AND ((closed_at IS NULL AND told_open_at IS NULL)
-		       OR (closed_by = 'well' AND told_open_at IS NOT NULL AND told_closed_at IS NULL))
+		       OR (closed_by = 'well' AND told_closed_at IS NULL
+		           AND (told_open_at IS NOT NULL OR closed_at > now() - interval '1 day')))
 		ORDER BY opened_at`)
 	if err != nil {
 		return nil, err
@@ -486,14 +523,34 @@ func keepable(raw json.RawMessage) json.RawMessage {
 		return raw
 	}
 	var value any
-	if err := json.Unmarshal(raw, &value); err != nil { // reads half a pair as U+FFFD
+	read := json.NewDecoder(bytes.NewReader(raw))
+	read.UseNumber()                            // a long id stays the id it is
+	if err := read.Decode(&value); err != nil { // reads half a pair as U+FFFD
 		return nil
 	}
-	again, err := json.Marshal(value)
+	again, err := json.Marshal(withoutZeros(value))
 	if err != nil {
 		return nil
 	}
-	return json.RawMessage(strings.ReplaceAll(string(again), `\u0000`, `\ufffd`))
+	return again
+}
+
+func withoutZeros(value any) any {
+	switch v := value.(type) {
+	case string:
+		return strings.ReplaceAll(v, "\x00", "\uFFFD")
+	case []any:
+		for i := range v {
+			v[i] = withoutZeros(v[i])
+		}
+	case map[string]any:
+		clean := make(map[string]any, len(v))
+		for name, inside := range v {
+			clean[strings.ReplaceAll(name, "\x00", "\uFFFD")] = withoutZeros(inside)
+		}
+		return clean
+	}
+	return value
 }
 
 // cut also takes out what Postgres can't keep in a text.

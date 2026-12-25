@@ -48,9 +48,21 @@ def test_it_never_raises(odd: Any):
     with recording() as points:
         MOVES.failed("no", source=odd, value=odd, detail=odd, team=odd)
         MOVES.ok(at=datetime(2026, 12, 25))     # no time zone
+        assert PRICES(False, board="points", saw=odd) is False
         MOVES.ok(source="pickup")
     assert points[-1].get("subject") == "pickup"
     assert all("value" not in p for p in points)
+    assert [p.get("why") for p in points if p["metric"] == "test.prices"] == ["it isn't so"]
+
+
+def test_a_check_of_something_that_is_neither():
+    class Neither:
+        def __bool__(self) -> bool:
+            raise ValueError("ambiguous")
+
+    with recording() as points:
+        assert PRICES(Neither(), board="points", saw=3) is False
+    assert [(p["outcome"], p.get("why"), p.get("value")) for p in points] == [("failed", "it can't be told: ambiguous", 3.0)]
 
 
 def test_a_name_that_isnt_one_or_that_is_taken():
@@ -60,3 +72,13 @@ def test_a_name_that_isnt_one_or_that_is_taken():
     metric("test.move", "A move we sent", subject="source", unit="ms", alert=MOVES.said.get("rules", []))    # the same again
     with pytest.raises(ValueError, match="declared twice"):
         metric("test.move", "Something else")
+
+
+def test_a_text_that_the_contract_has_no_room_for():
+    with pytest.raises(ValueError, match="`do` is longer than 500"):
+        check("test.long", "A thing", level="warning", do="x" * 501)
+    with pytest.raises(ValueError, match="`about` is longer than 300"):
+        metric("test.long", "x" * 301)
+    long = check("test.long", "A" + "b" * 299, level="warning", do="Look.")
+    title = long.said.get("rules", [])[0]["title"]
+    assert title.startswith("Not so: abb") and title.endswith("b…") and len(title) == 120
