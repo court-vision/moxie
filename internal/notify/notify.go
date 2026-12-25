@@ -1,0 +1,130 @@
+// Package notify tells people about an alert. It writes what to say, and has the notification service send it.
+package notify
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/court-vision/typestry/go/notifier"
+
+	"github.com/court-vision/moxie/internal/store"
+)
+
+// Message is one notification, as the notification service takes it.
+type Message = notifier.Notification
+
+// ErrRefused is a no that asking again won't change.
+var ErrRefused = errors.New("the notification service refused it")
+
+// sendTime is more than the notification service takes at its slowest, 35 seconds.
+const sendTime = 45 * time.Second
+
+// Sender sends one message. An error means that it didn't go out. Unless it is ErrRefused, it is worth another try.
+type Sender interface {
+	Send(ctx context.Context, m Message) error
+}
+
+// Service is the notification service.
+type Service struct {
+	URL, Token string
+	Client     *http.Client
+}
+
+func (s Service) Send(ctx context.Context, m Message) error {
+	body, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, sendTime)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.URL, "/")+notifier.SendPath(), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.Token)
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 == 2 {
+		return nil
+	}
+	said, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+	err = fmt.Errorf("the notification service answered %d: %s", resp.StatusCode, said)
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnprocessableEntity {
+		return errors.Join(ErrRefused, err)
+	}
+	return err
+}
+
+// Opened is what somebody hears when something broke.
+func Opened(a store.Alert, page string) Message {
+	what := a.Service + " " + a.Metric
+	if a.Subject != "" {
+		what += " (" + a.Subject + ")"
+	}
+	lines := []string{a.Title + ".", ""}
+	if a.Why != "" {
+		lines = append(lines, "The last one said: "+a.Why, "")
+	}
+	lines = append(lines, "What to do: "+a.Do, "",
+		fmt.Sprintf("%s failed %s since %s.", what, times(a.Failures), a.OpenedAt.UTC().Format("Jan 2 15:04 UTC")))
+	if page != "" {
+		lines = append(lines, page)
+	}
+	line := a.Do
+	if a.Why != "" {
+		line = a.Why + ". " + a.Do
+	}
+	return Message{
+		Key: fmt.Sprintf("metrics-alert-%d-open", a.ID), By: notifier.WayPush, Title: a.Title, Line: line,
+		Body: strings.Join(lines, "\n"), URL: page, Tag: tag(a),
+	}
+}
+
+// Closed is what they hear when it went well again. It takes the first one's place on a phone.
+func Closed(a store.Alert, page string) Message {
+	after := a.ClosedAt.Sub(a.OpenedAt).Round(time.Minute)
+	text := fmt.Sprintf("It went well again after %s. It had failed %s.", spell(after), times(a.Failures))
+	body := text
+	if page != "" {
+		body += "\n\n" + page
+	}
+	return Message{
+		Key: fmt.Sprintf("metrics-alert-%d-closed", a.ID), By: notifier.WayPush, Title: "Recovered: " + a.Title, Line: text,
+		Body: body, URL: page, Tag: tag(a),
+	}
+}
+
+func tag(a store.Alert) string { return fmt.Sprintf("metrics-alert-%d", a.ID) }
+
+func times(n int) string {
+	if n == 1 {
+		return "once"
+	}
+	return fmt.Sprintf("%d times", n)
+}
+
+func spell(d time.Duration) string {
+	switch minutes := int(d.Minutes()); {
+	case minutes < 1:
+		return "less than a minute"
+	case minutes == 1:
+		return "a minute"
+	case minutes < 120:
+		return fmt.Sprintf("%d minutes", minutes)
+	case minutes < 48*60:
+		return fmt.Sprintf("%d hours", minutes/60)
+	default:
+		return fmt.Sprintf("%d days", minutes/60/24)
+	}
+}

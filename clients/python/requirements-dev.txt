@@ -1,0 +1,5 @@
+# What the client's tests need. A service that installs the client pins typestry itself.
+typestry @ https://github.com/court-vision/typestry/archive/a2a3b5847b0d1e98b425be24a6a4ea44393c2e52.tar.gz
+-e .
+pytest==9.2.0
+pyright==1.1.414

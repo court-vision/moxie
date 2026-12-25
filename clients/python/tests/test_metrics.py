@@ -1,0 +1,62 @@
+"""What a service writes in its code, and the points that come of it."""
+
+from datetime import datetime, timezone
+from typing import Any
+
+import pytest
+
+from metrics_client import check, in_a_row, metric, recording
+
+MOVES = metric("test.move", "A move we sent", subject="source", unit="ms", alert=in_a_row(
+    3, across="team", level="critical", title="Moves fail", do="Look at one."))
+PRICES = check("test.prices", "A board has enough prices", subject="board", level="warning", do="See the Model page.")
+
+
+def test_what_it_says_it_is():
+    assert MOVES.said == {
+        "name": "test.move", "about": "A move we sent", "subject": "source", "unit": "ms",
+        "rules": [{"kind": "in_a_row", "count": 3, "across": "team", "level": "critical", "title": "Moves fail", "do": "Look at one."}]}
+    assert PRICES.said.get("rules") == [
+        {"kind": "in_a_row", "count": 1, "level": "warning", "title": "Not so: a board has enough prices", "do": "See the Model page."}]
+
+
+def test_a_point():
+    at = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+    with recording() as points:
+        MOVES.ok(source="pickup", team=25, value=812, at=at)
+        MOVES.refused("roster is full", source="pickup", team=25, lane=None)
+        MOVES.failed("ESPN gave no reason", team=25, detail={"at": at, "ids": (1, 2)})
+    first, second, third = points
+    assert first == {"id": first["id"], "at": "2026-12-25T12:00:00+00:00", "metric": "test.move", "outcome": "ok",
+                     "subject": "pickup", "labels": {"team": "25"}, "value": 812.0}
+    assert (second["outcome"], second.get("why"), second.get("labels")) == ("refused", "roster is full", {"team": "25"})
+    assert "subject" not in third and third.get("detail") == {"at": "2026-12-25 12:00:00+00:00", "ids": [1, 2]}
+    assert len({p["id"] for p in points}) == 3
+
+
+def test_a_check_hands_back_what_it_was_given():
+    with recording() as points:
+        assert PRICES(300, board="points", saw=300) is True
+        assert PRICES(None, board="categories", saw=12) is False
+        assert PRICES(False, board="categories", why="no board at all") is False
+    assert [(p["outcome"], p.get("subject"), p.get("value"), p.get("why")) for p in points] == [
+        ("ok", "points", 300.0, None), ("failed", "categories", 12.0, "saw 12"), ("failed", "categories", None, "no board at all")]
+
+
+@pytest.mark.parametrize("odd", [float("nan"), float("inf"), "twelve", object()])
+def test_it_never_raises(odd: Any):
+    with recording() as points:
+        MOVES.failed("no", source=odd, value=odd, detail=odd, team=odd)
+        MOVES.ok(at=datetime(2026, 12, 25))     # no time zone
+        MOVES.ok(source="pickup")
+    assert points[-1].get("subject") == "pickup"
+    assert all("value" not in p for p in points)
+
+
+def test_a_name_that_isnt_one_or_that_is_taken():
+    for name in ("ESPN move", "espn-move", "", ".x", "x" * 65):
+        with pytest.raises(ValueError):
+            metric(name, "a thing")
+    metric("test.move", "A move we sent", subject="source", unit="ms", alert=MOVES.said.get("rules", []))    # the same again
+    with pytest.raises(ValueError, match="declared twice"):
+        metric("test.move", "Something else")
