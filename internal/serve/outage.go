@@ -118,7 +118,7 @@ func (o *Outage) send(m notify.Message) error {
 }
 
 func key(since time.Time, part string) string {
-	name := fmt.Sprintf("metrics-outage-%d", since.Unix())
+	name := fmt.Sprintf("%soutage-%d", notify.Named, since.Unix())
 	if part != "" {
 		name += "-" + part
 	}

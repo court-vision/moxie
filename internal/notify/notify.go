@@ -23,6 +23,9 @@ type Message = notifier.Notification
 // ErrRefused is a no that asking again won't change.
 var ErrRefused = errors.New("the notification service refused it")
 
+// Named starts the key and the tag of every message from here, because all who use the notification service share its keys.
+const Named = "moxie/"
+
 // sendTime is more than the notification service takes at its slowest, 35 seconds.
 const sendTime = 45 * time.Second
 
@@ -86,7 +89,7 @@ func Opened(a store.Alert, page string) Message {
 		line = a.Why + ". " + a.Do
 	}
 	return Message{
-		Key: fmt.Sprintf("metrics-alert-%d-open", a.ID), By: notifier.WayPush, Title: a.Title, Line: line,
+		Key: tag(a) + "-open", By: notifier.WayPush, Title: a.Title, Line: line,
 		Body: strings.Join(lines, "\n"), URL: page, Tag: tag(a),
 	}
 }
@@ -100,12 +103,12 @@ func Closed(a store.Alert, page string) Message {
 		body += "\n\n" + page
 	}
 	return Message{
-		Key: fmt.Sprintf("metrics-alert-%d-closed", a.ID), By: notifier.WayPush, Title: "Recovered: " + a.Title, Line: text,
+		Key: tag(a) + "-closed", By: notifier.WayPush, Title: "Recovered: " + a.Title, Line: text,
 		Body: body, URL: page, Tag: tag(a),
 	}
 }
 
-func tag(a store.Alert) string { return fmt.Sprintf("metrics-alert-%d", a.ID) }
+func tag(a store.Alert) string { return fmt.Sprintf("%salert-%d", Named, a.ID) }
 
 func times(n int) string {
 	if n == 1 {

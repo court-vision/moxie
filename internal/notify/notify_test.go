@@ -99,7 +99,7 @@ func TestItTriesUntilItWentOut(t *testing.T) {
 		if took := time.Since(start); took != 2*time.Second+50*time.Second+4*time.Minute {
 			t.Errorf("it took %s", took)
 		}
-		if m := p.got[0]; m.Key != "metrics-alert-1-open" || m.UserID != 11 || m.Tag != "metrics-alert-1" || !strings.Contains(m.Body, "What to do: Look at ESPN") {
+		if m := p.got[0]; m.Key != "moxie/alert-1-open" || m.UserID != 11 || m.Tag != "moxie/alert-1" || !strings.Contains(m.Body, "What to do: Look at ESPN") {
 			t.Errorf("%+v", m)
 		}
 	})
@@ -141,7 +141,7 @@ func TestWhatComesWhileItSendsIsToldToo(t *testing.T) {
 			t.Fatalf("%d messages", len(p.got))
 		}
 		last := p.got[3]
-		if last.Key != "metrics-alert-2-closed" || last.Tag != "metrics-alert-2" || last.Line != "It went well again after 90 minutes. It had failed 3 times." {
+		if last.Key != "moxie/alert-2-closed" || last.Tag != "moxie/alert-2" || last.Line != "It went well again after 90 minutes. It had failed 3 times." {
 			t.Errorf("%+v", last)
 		}
 	})
