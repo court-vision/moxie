@@ -178,13 +178,22 @@ def test_a_metric_that_comes_late_or_that_the_proxy_forgot():
     proxy = Proxy()
     client = started(proxy)
     client.know({"name": "late", "about": "in a module that is loaded when it is needed"})
-    client.add(point("failed", metric="late"))
-    until(lambda: proxy.points and client._thread is None)
+    until(lambda: len(proxy.said) == 2, "saying it with no point to send")
     assert [m["name"] for m in proxy.said[1]["metrics"]] == ["late"] and proxy.said[1]["adds"] is True
     proxy.says = lambda nth: {"unsaid": ["m", "of.another.build"]}
     client.add(point("failed"))
     until(lambda: len(proxy.said) == 3, "saying it again")
     assert [m["name"] for m in proxy.said[2]["metrics"]] == ["m"] and proxy.said[2]["adds"] is True
+
+
+def test_a_metric_that_comes_late_doesnt_wait_for_a_batch():
+    proxy = Proxy(gather_ms=60_000)
+    client = started(proxy)
+    client.add(point())
+    until(lambda: client._thread is not None)
+    client.know({"name": "late", "about": "while a batch is gathered"})
+    until(lambda: len(proxy.said) == 2, "saying it")
+    client.stop(5)
 
 
 def test_the_end_sends_what_there_is_and_waits_for_nothing():

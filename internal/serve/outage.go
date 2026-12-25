@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -27,7 +28,12 @@ type Outage struct {
 	since   time.Time
 	told    bool
 	telling bool
+	owed    []time.Time // outages that were told and are over, which nobody could be told yet
+	again   time.Time   // when to try those again
 }
+
+// between is how long to wait before the word that it is over is tried again.
+const between = time.Minute
 
 // On says that something wasn't saved.
 func (o *Outage) On(why error) {
@@ -55,42 +61,60 @@ func (o *Outage) On(why error) {
 func (o *Outage) Over() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	since, told := o.since, o.told
+	if o.told {
+		o.owed = append(o.owed, o.since)
+	}
 	o.since, o.told = time.Time{}, false
-	if !told {
+	o.settle()
+}
+
+// settle tells the next outage that is over, if one is owed and it is time to. The lock is held.
+func (o *Outage) settle() {
+	if len(o.owed) == 0 || o.telling || o.Now().Before(o.again) {
 		return
 	}
-	go o.over(since)
+	o.telling = true
+	go o.over(o.owed[0])
 }
 
 func (o *Outage) open(since time.Time, m notify.Message) {
-	went := o.send(m)
+	went := o.send(m) == nil
 	o.mu.Lock()
 	o.telling = false
 	ended := !o.since.Equal(since) // it was over before this went out
 	o.told = went && !ended
-	o.mu.Unlock()
 	if went && ended {
-		o.over(since)
+		o.owed = append(o.owed, since)
+		o.settle()
 	}
+	o.mu.Unlock()
 }
 
 func (o *Outage) over(since time.Time) {
 	const line = "Metrics are saved again. What the services held in between is coming in now."
-	o.send(notify.Message{
+	err := o.send(notify.Message{
 		Key: key(since, "closed"), By: notifier.WayPush, Tag: key(since, ""), URL: o.Page,
 		Title: "Recovered: the database takes things again", Line: line, Body: line,
 	})
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.telling = false
+	if err != nil && !errors.Is(err, notify.ErrRefused) {
+		o.again = o.Now().Add(between) // the next save after that tries again
+		return
+	}
+	o.owed = o.owed[1:]
+	o.settle()
 }
 
-func (o *Outage) send(m notify.Message) bool {
+func (o *Outage) send(m notify.Message) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := notify.SendToAll(ctx, o.Sender, o.Owners, m); err != nil {
-		o.Log.Error().Err(err).Msg("outage_not_sent") // the next save that fails tries again
-		return false
+	err := notify.SendToAll(ctx, o.Sender, o.Owners, m)
+	if err != nil {
+		o.Log.Error().Err(err).Str("key", m.Key).Msg("outage_not_sent")
 	}
-	return true
+	return err
 }
 
 func key(since time.Time, part string) string {

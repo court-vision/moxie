@@ -153,10 +153,12 @@ func (s *Store) metrics(ctx context.Context, tx pgx.Tx, service string) (map[str
 	return known, err
 }
 
+// shares are for the metrics that send only some of their successes. One with a rule sends them all: a success ends a run of
+// failures and closes an alert, so a missing one would do neither.
 func shares(known map[string]metric) map[string]float64 {
 	out := map[string]float64{}
 	for name, m := range known {
-		if m.share < 1 {
+		if m.share < 1 && len(m.rules) == 0 {
 			out[name] = m.share
 		}
 	}

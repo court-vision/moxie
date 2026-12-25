@@ -102,6 +102,8 @@ class Client:
             self._known[metric["name"]] = metric
             if self._post:
                 self._to_say.add(metric["name"])
+                self._changed.notify_all()
+                self._wake()
 
     def add(self, point: metrics.Point) -> None:
         with self._changed:
@@ -168,7 +170,8 @@ class Client:
 
     def _gather(self) -> None:
         self._changed.wait_for(
-            lambda: self._stopping or self._urgent or len(self._queue) >= self._pace["full"], self._pace["gather_ms"] / 1000)
+            lambda: self._stopping or self._urgent or self._to_say or len(self._queue) >= self._pace["full"],
+            self._pace["gather_ms"] / 1000)
 
     def _say(self, post: Post) -> bool:
         """Says what this service measures, if there is something that it hasn't said."""

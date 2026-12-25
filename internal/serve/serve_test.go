@@ -201,9 +201,20 @@ func TestAnOutageIsToldOnce(t *testing.T) {
 		if p.keys() != open {
 			t.Fatalf("told: %s", p.keys())
 		}
-		o.Over()
+		p.err = errors.New("502")
+		o.Over() // could not be sent
+		synctest.Wait()
+		p.err = nil
 		o.Over()
 		synctest.Wait()
+		if p.keys() != open {
+			t.Fatalf("tried again at once: %s", p.keys())
+		}
+		time.Sleep(between)
+		for range 3 {
+			o.Over()
+			synctest.Wait()
+		}
 		if want := open + " " + key(since, "closed"); p.keys() != want {
 			t.Errorf("told: %s, not %s", p.keys(), want)
 		}

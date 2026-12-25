@@ -47,7 +47,8 @@ Two calls, both with `Authorization: Bearer $METRICS_TOKEN`, plain or gzipped:
   that is sent twice is kept once.
 
 Every answer says how to send from then on: how long to gather, how many make a batch that doesn't wait, how many to hold
-while nothing takes them, and what share of a busy metric's successes to send. So pacing every service is a change here.
+while nothing takes them, and what share of a busy metric's successes to send (one with a rule sends them all, since a success
+is what ends a run of failures). So pacing every service is a change here.
 
 A 503 means hold on to it and send it again. A 4xx means that the same thing would only be refused again, but for a 401:
 that may be a token that is being changed.

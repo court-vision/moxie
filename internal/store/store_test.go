@@ -283,21 +283,23 @@ func TestWhatAServiceMeasures(t *testing.T) {
 	if n := one[int](t, db, `SELECT count(*) FROM ops.alerts WHERE closed_at IS NULL`); n != 1 {
 		t.Error("adding one closed another's alert")
 	}
-	if _, err := db.Exec(ctx, `UPDATE ops.metrics SET share = 0.25 WHERE name = 'm'`); err != nil {
+	if _, err := db.Exec(ctx, `UPDATE ops.metrics SET share = 0.25`); err != nil {
 		t.Fatal(err)
 	}
 	m.Rules[0].Title = "Another wording"
-	if shares := s.mustSay(t, m); len(shares) != 1 || math.Abs(shares["m"]-0.25) > 1e-6 {
+	// Only one without a rule: a rule needs every success
+	if shares := s.mustSay(t, m, contract.Metric{Name: "n", About: "another"}); len(shares) != 1 || math.Abs(shares["n"]-0.25) > 1e-6 {
 		t.Errorf("saying it again changed its share: %v", shares)
 	}
+	if took := s.mustTake(t, point("m", "b", contract.Refused, now())); len(took.Shares) != 1 || took.Shares["n"] == 0 {
+		t.Errorf("the shares that who sends hears: %v", took.Shares)
+	}
+	s.mustSay(t, m)
 	if gone := one[string](t, db, `SELECT string_agg(name, ',' ORDER BY name) FROM ops.metrics WHERE gone_at IS NOT NULL`); gone != "n,never.said" {
 		t.Errorf("gone: %s", gone)
 	}
 	if n := one[int](t, db, `SELECT count(*) FROM ops.alerts WHERE closed_at IS NULL`); n != 1 {
 		t.Error("a new wording closed the alert")
-	}
-	if took := s.mustTake(t, point("m", "b", contract.OK, now())); took.Shares["m"] == 0 {
-		t.Error("the share isn't said to who sends")
 	}
 	m.Rules = nil
 	s.mustSay(t, m)
