@@ -273,6 +273,8 @@ def start(service: str, *, url: Optional[str], token: Optional[str]) -> None:
     """Call it once the service runs, in each of its processes. Without an address nothing is kept."""
     if url and token:
         _client.start(service, posts_to(url, token))
+    elif url or token:
+        log.warning("metrics_off: there is %s", "an address and no token" if url else "a token and no address")
     else:
         log.info("metrics_off: no address to send them to")
 
