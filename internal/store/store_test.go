@@ -199,6 +199,13 @@ func TestAnAlertOpensOnceAndCloses(t *testing.T) {
 		t.Errorf("a deploy tells it again: %+v", untold)
 	}
 
+	// A failure from an hour before, which comes late, isn't part of it
+	before := one[int](t, db, `SELECT failures FROM ops.alerts`)
+	s.mustTake(t, point("espn.move", "pickup", contract.Failed, at.Add(-time.Hour)))
+	if after := one[int](t, db, `SELECT failures FROM ops.alerts`); after != before {
+		t.Errorf("%d failures became %d", before, after)
+	}
+
 	// A success that happened before the last failure, and comes late, doesn't close it
 	late := point("espn.move", "pickup", contract.OK, at.Add(-500*time.Millisecond))
 	if s.mustTake(t, late).Changed {

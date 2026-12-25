@@ -253,7 +253,7 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 	type problem struct {
 		rule            contract.Rule
 		metric, subject string
-		failures        int
+		failed          []time.Time
 	}
 	problems := map[string]*problem{}
 	var keys []string
@@ -266,7 +266,7 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 			}
 			for _, p := range touched[g] {
 				if p.Outcome == contract.Failed {
-					problems[key].failures++
+					problems[key].failed = append(problems[key].failed, p.At)
 				}
 			}
 		}
@@ -279,7 +279,7 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 		if err != nil {
 			return false, err
 		}
-		if p.failures == 0 && !open {
+		if len(p.failed) == 0 && !open {
 			continue // it went well and nothing was wrong
 		}
 		latest, err := s.latest(ctx, tx, service, p.metric, p.subject, p.rule)
@@ -292,10 +292,13 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 			_, err = tx.Exec(ctx, `UPDATE ops.alerts SET closed_at = $2, closed_by = 'well' WHERE key = $1 AND closed_at IS NULL`,
 				key, v.Last.At)
 			changed = true
-		case open && p.failures > 0:
+		case open && len(p.failed) > 0:
+			// One that comes late, from before the alert opened, isn't part of it
 			_, err = tx.Exec(ctx, `
-				UPDATE ops.alerts SET failures = failures + $2, last_at = greatest(last_at, $3), why = coalesce(nullif($4, ''), why)
-				WHERE key = $1 AND closed_at IS NULL`, key, p.failures, v.Last.At, v.Last.Why)
+				UPDATE ops.alerts
+				SET failures = failures + (SELECT count(*) FROM unnest($2::timestamptz[]) AS late(at) WHERE late.at >= opened_at),
+				    last_at = greatest(last_at, $3), why = coalesce(nullif($4, ''), why)
+				WHERE key = $1 AND closed_at IS NULL`, key, p.failed, v.Last.At, v.Last.Why)
 		case !open && v.Wrong:
 			_, err = tx.Exec(ctx, `
 				INSERT INTO ops.alerts (key, service, metric, subject, level, title, what_to_do, why, opened_at, last_at, failures, quiet)
