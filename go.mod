@@ -3,7 +3,7 @@ module github.com/court-vision/moxie
 go 1.26.10
 
 require (
-	github.com/court-vision/typestry/go v0.0.0-20261225084656-99e749311fbd
+	github.com/court-vision/typestry/go v0.0.0-20261225085552-dfd7c7c50fa2
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.7.2
