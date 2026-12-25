@@ -43,7 +43,16 @@ def test_a_check_hands_back_what_it_was_given():
         ("ok", "points", 300.0, None), ("failed", "categories", 12.0, "saw 12"), ("failed", "categories", None, "no board at all")]
 
 
-@pytest.mark.parametrize("odd", [float("nan"), float("inf"), "twelve", object()])
+class Broken:
+    """Nothing that Python asks of it works."""
+
+    def fails(self) -> Any:
+        raise RuntimeError("broken")
+
+    __bool__ = __float__ = __str__ = fails
+
+
+@pytest.mark.parametrize("odd", [float("nan"), float("inf"), "twelve", object(), Broken()])
 def test_it_never_raises(odd: Any):
     with recording() as points:
         MOVES.failed("no", source=odd, value=odd, detail=odd, team=odd)
@@ -56,13 +65,9 @@ def test_it_never_raises(odd: Any):
 
 
 def test_a_check_of_something_that_is_neither():
-    class Neither:
-        def __bool__(self) -> bool:
-            raise ValueError("ambiguous")
-
     with recording() as points:
-        assert PRICES(Neither(), board="points", saw=3) is False
-    assert [(p["outcome"], p.get("why"), p.get("value")) for p in points] == [("failed", "it can't be told: ambiguous", 3.0)]
+        assert PRICES(Broken(), board="points", saw=3) is False
+    assert [(p["outcome"], p.get("why"), p.get("value")) for p in points] == [("failed", "it can't be told: RuntimeError", 3.0)]
 
 
 def test_a_name_that_isnt_one_or_that_is_taken():

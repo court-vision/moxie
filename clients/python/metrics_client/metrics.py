@@ -106,7 +106,7 @@ class Check(Metric):
         try:
             passed = bool(right)
         except Exception as odd:  # neither true nor false, such as an array
-            passed, why = False, f"it can't be told: {odd}"
+            passed, why = False, f"it can't be told: {type(odd).__name__}"
         if not passed and not why:
             number = _number(saw)
             why = "it isn't so" if number is None else f"saw {number:g}"
@@ -136,7 +136,7 @@ def _number(value: Any) -> Optional[float]:
     """The value as JSON has a number, if it is one."""
     try:
         number = float(value)
-    except (TypeError, ValueError, OverflowError):
+    except Exception:  # whatever it is, it isn't one
         return None
     return number if math.isfinite(number) else None
 
