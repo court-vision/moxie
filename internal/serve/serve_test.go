@@ -131,6 +131,8 @@ func TestWhatIsRefused(t *testing.T) {
 		"a metric's name":  {"/v1/points", strings.Replace(batch, "espn.move", "ESPN move", 1), "secret", 422},
 		"a metric twice":   {"/v1/metrics", `{"service": "a", "metrics": [{"name": "m", "about": "x"}, {"name": "m", "about": "x"}]}`, "secret", 422},
 		"nothing to do":    {"/v1/metrics", `{"service": "a", "metrics": [{"name": "m", "about": "x", "rules": [{"kind": "in_a_row", "count": 1, "level": "critical", "title": "t", "do": ""}]}]}`, "secret", 422},
+		"rules that clash": {"/v1/metrics", `{"service": "a", "metrics": [{"name": "m", "about": "x", "rules": [{"kind": "in_a_row", "count": 1, "across": "team", "level": "critical", "title": "t", "do": "d"}, {"kind": "in_a_row", "count": 1, "subjects": ["b"], "level": "critical", "title": "t", "do": "d"}]}]}`, "secret", 422},
+		"an unknown job":   {"/v1/jobs/else", `{}`, "secret", 422},
 		"what isn't there": {"/v1/else", `{}`, "secret", 404},
 	} {
 		if w := ask(s, c.path, c.body, c.token, false); w.Code != c.code {
@@ -159,6 +161,35 @@ func TestASaveThatFails(t *testing.T) {
 	s, _ = server(&fake{err: &pgconn.PgError{Code: "22P05"}}, &phone{})
 	if w := ask(s, "/v1/points", batch, "secret", false); w.Code != 422 {
 		t.Errorf("let go of it: %d", w.Code)
+	}
+}
+
+type calendar struct{ err error }
+
+func (c calendar) Timers() []contract.Timer {
+	return []contract.Timer{{Job: contract.Morning, DueAt: due}}
+}
+func (c calendar) Run(_ context.Context, job contract.Job) (contract.JobDone, error) {
+	return contract.JobDone{Did: string(job) + " ran", DueAt: due}, c.err
+}
+
+var due = time.Date(2026, 12, 28, 12, 10, 0, 0, time.UTC)
+
+func TestTheJobs(t *testing.T) {
+	s, _ := server(&fake{}, &phone{})
+	s.Jobs = calendar{}
+	if w := ask(s, "/v1/timers", `{}`, "secret", false); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"timers":[{"job":"metrics-morning","due_at":"2026-12-28T12:10:00Z"}]}` {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	if w := ask(s, "/v1/jobs/metrics-clean-up", `{}`, "secret", false); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"did":"metrics-clean-up ran","due_at":"2026-12-28T12:10:00Z"}` {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	s.Jobs = calendar{errors.New("postgres://secret")}
+	if w := ask(s, "/v1/jobs/metrics-morning", `{}`, "secret", false); w.Code != 503 || strings.Contains(w.Body.String(), "secret") {
+		t.Errorf("one to ask again: %d %s", w.Code, w.Body)
+	}
+	if w := ask(s, "/v1/jobs/metrics-morning", `{}`, "", false); w.Code != 401 {
+		t.Errorf("without a token: %d", w.Code)
 	}
 }
 

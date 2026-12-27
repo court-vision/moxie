@@ -38,7 +38,7 @@ const (
 
 func (Level) Schema(r huma.Registry) *huma.Schema {
 	return words(r, "Level", "How loud an alert is.", [][2]string{
-		{"warning", "Something to look at. It waits for the morning."},
+		{"warning", "Something to look at. It waits for the morning's email."},
 		{"critical", "Something to stop for. It is sent at once, and so is the word that it recovered."},
 	})
 }
@@ -93,12 +93,13 @@ type PointsTaken struct {
 
 // Rule says when a metric is a problem, and what to do about it.
 type Rule struct {
-	Kind   RuleKind `json:"kind"`
-	Count  int      `json:"count" minimum:"1" maximum:"100" doc:"How many in a row."`
-	Across string   `json:"across,omitempty" maxLength:"64" doc:"A label. The failures then have to come from so many different ones of it, whatever their subject. Left out, each subject is looked at by itself."`
-	Level  Level    `json:"level"`
-	Title  string   `json:"title" minLength:"1" maxLength:"120" doc:"What is wrong, in a few words."`
-	Do     string   `json:"do" minLength:"1" maxLength:"500" doc:"What to do about it. An alert that can't say so is noise."`
+	Kind     RuleKind `json:"kind"`
+	Count    int      `json:"count" minimum:"1" maximum:"100" doc:"How many in a row."`
+	Across   string   `json:"across,omitempty" maxLength:"64" doc:"A label. The failures then have to come from so many different ones of it, whatever their subject. Left out, each subject is looked at by itself."`
+	Subjects []string `json:"subjects,omitempty" maxItems:"200" doc:"Which subjects it is for. A rule that names none is for every subject that no other rule of the metric names. A metric with a rule that goes across a label names none."`
+	Level    Level    `json:"level"`
+	Title    string   `json:"title" minLength:"1" maxLength:"120" doc:"What is wrong, in a few words."`
+	Do       string   `json:"do" minLength:"1" maxLength:"500" doc:"What to do about it. An alert that can't say so is noise."`
 }
 
 // Metric is one thing that a service measures.
@@ -120,6 +121,39 @@ type Metrics struct {
 // MetricsKnown says that the list is saved.
 type MetricsKnown struct {
 	Pace Pace `json:"pace"`
+}
+
+// Job is work of this service that comes round by the calendar. Nothing here keeps a clock: whoever keeps the calendar has it
+// run when it is due, and is told when that is again.
+type Job string
+
+const (
+	Morning Job = "metrics-morning"
+	CleanUp Job = "metrics-clean-up"
+)
+
+func (Job) Schema(r huma.Registry) *huma.Schema {
+	return words(r, "Job", "Work that comes round by the calendar.", [][2]string{
+		{"metrics-morning", "One email with the warnings that nobody has heard of yet. None when there are none."},
+		{"metrics-clean-up", "The points of the days that are too long ago go. The daily totals stay."},
+	})
+}
+
+// Timer says when a job comes round.
+type Timer struct {
+	Job   Job       `json:"job"`
+	DueAt time.Time `json:"due_at"`
+}
+
+// Timers is every job there is.
+type Timers struct {
+	Timers []Timer `json:"timers"`
+}
+
+// JobDone says that a job ran. Running one twice does no harm.
+type JobDone struct {
+	Did   string    `json:"did" doc:"What came of it, in a few words, for a log."`
+	DueAt time.Time `json:"due_at" doc:"When it comes round again."`
 }
 
 // words gives a set of words a name of its own in the contract, and says what each means.

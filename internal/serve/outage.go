@@ -54,7 +54,7 @@ func (o *Outage) On(why error) {
 		Title: "The database isn't taking anything",
 		Line:  "Metrics can't be saved, so most likely the whole app is down. Look at Postgres on Railway.",
 		Body: fmt.Sprintf("Metrics haven't been saved since %s, so most likely the whole app is down.\n\nIt says: %v\n\nWhat to do: look at Postgres on Railway.",
-			since.UTC().Format("Jan 2 15:04 UTC"), why),
+			notify.When(since), why),
 	})
 }
 

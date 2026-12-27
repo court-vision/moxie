@@ -93,6 +93,17 @@ class Client:
             self._post = None
             self._queue.clear()
             self._sending = 0       # an answer may still come, and then there is nothing of it left to let go of
+            self._changed.notify_all()
+
+    def flush(self, timeout: float) -> bool:
+        """Sends what there is without waiting for more, and says whether it all left in that time."""
+        with self._changed:
+            if not self._queue:
+                return True
+            last = self._queue[-1]
+            self._urgent = True
+            self._changed.notify_all()
+            return self._changed.wait_for(lambda: not any(point is last for point in self._queue), timeout)
 
     def know(self, metric: metrics.Metric) -> None:
         with self._changed:
@@ -230,6 +241,7 @@ class Client:
             if lost:
                 self._lost += self._sending
             self._sending = 0
+            self._changed.notify_all()
 
     def _go_by(self, pace: metrics.Pace) -> None:
         with self._changed:
@@ -296,6 +308,12 @@ def start(service: str, *, url: Optional[str], token: Optional[str]) -> None:
 def stop(timeout: float = 5.0) -> None:
     """Call it before the service ends. What is queued is sent once more."""
     _client.stop(timeout)
+
+
+def flush(timeout: float = 5.0) -> bool:
+    """Call it only where somebody is about to read what was just measured: it waits until that is sent, and says whether
+    it was in that time."""
+    return _client.flush(timeout)
 
 
 def know(metric: metrics.Metric) -> None:

@@ -220,6 +220,23 @@ def test_the_end_sends_what_there_is_and_waits_for_nothing():
     assert time.monotonic() - began < 1
 
 
+def test_a_flush_waits_until_what_there_is_is_sent():
+    proxy = Proxy()
+    client = started(proxy)
+    assert client.flush(0)              # there is nothing to wait for
+    client.add(point())
+    client.add(point())
+    assert client.flush(5) and proxy.batches == [2]
+
+    def never(nth: int) -> None:
+        raise ConnectionRefusedError
+
+    proxy.says = never
+    client.add(point())
+    assert not client.flush(0.05)
+    client.stop(5)
+
+
 def test_an_answer_that_comes_after_the_end(caplog: pytest.LogCaptureFixture):
     proxy = Proxy(full=1)
     client = started(proxy)

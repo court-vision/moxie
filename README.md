@@ -34,21 +34,30 @@ needs a table of its own.
 | `internal/store` | The four tables: points, daily totals, alerts, and what each service measures |
 | `internal/rules` | Whether a metric is a problem, from its latest points |
 | `internal/notify` | Telling people, through the notification service |
+| `internal/jobs` | What comes round by the calendar: the morning's email, and the clean-up |
 | `internal/serve` | The calls, and the notice when nothing can be saved |
 | `clients/python` | The Python client |
 
 ## What it is asked
 
-Two calls, both with `Authorization: Bearer $METRICS_TOKEN`, plain or gzipped:
+Every call has `Authorization: Bearer $METRICS_TOKEN`, plain or gzipped. Two are for whatever measures something:
 
 - `POST /v1/metrics`: here is what I measure, and when it is a problem. A service says so when it starts, so a rule stays
   beside its code, and a metric that has never fired is known all the same.
 - `POST /v1/points`: here is what happened. They are saved once it answers. Each point has an id of the sender's, so a batch
   that is sent twice is kept once.
 
-Every answer says how to send from then on: how long to gather, how many make a batch that doesn't wait, how many to hold
+Their answers say how to send from then on: how long to gather, how many make a batch that doesn't wait, how many to hold
 while nothing takes them, and what share of a busy metric's successes to send (one with a rule sends them all, since a success
 is what ends a run of failures). So pacing every service is a change here.
+
+Two are for the calendar. Nothing here waits for a time of day, so something that does has to call them (for us that is
+[gofer](https://github.com/court-vision/gofer)):
+
+- `POST /v1/timers`: when is each job due?
+- `POST /v1/jobs/{job}`: it is time. The answer says what came of it, and when it comes round again. `metrics-morning` sends the
+  morning's email at 7:10 AM in New York, and `metrics-clean-up` lets go of old points at 5 AM. A job that runs twice does no
+  harm.
 
 A 503 means hold on to it and send it again. A 4xx means that the same thing would only be refused again, but for a 401:
 that may be a token that is being changed.
@@ -66,17 +75,22 @@ The types come from [typestry](https://github.com/court-vision/typestry), as its
 - A critical one is sent at once, and so is the word that it recovered. If the notification service doesn't answer, this
   tries again, up to a minute apart, and the next build takes over what this one didn't get to.
   One that was over before it could be told is told as over, for a day.
-- A warning is kept for the morning, and stays quiet when it comes back within a day.
+- A warning waits for the morning: one email has every warning that is new since the last one, what to do about each, and the
+  critical ones that are still open. There is no email when nothing is new. One that is over is in it for two days, and one
+  that came back within a day of closing sends none by itself. Once told, a warning is on the page until it closes.
 - When nothing can be saved for 45 seconds, the owners hear that too. It is the one alert that is kept in memory.
 
-There is one kind of rule so far, so many failures in a row, for one subject or across different values of a label. Another
-kind comes with the first metric that needs it.
+There is one kind of rule so far, so many failures in a row, for one subject or across different values of a label. A rule may
+name the subjects it is for, and one that names none is for the rest: a job that runs every five seconds takes more failures
+than one that runs at night. Another kind of rule comes with the first metric that needs it.
 
 ## The tables
 
 They are in the `ops` schema, and the backend's migration `metrics` makes them, like every table of the shared database.
 Only this writes them, as a role that may do nothing else (`metrics_writer`, the backend's `ops/roles.sql`). The points are in
-a table for each day, which this makes as the first point of a day comes in.
+a table for each day, which this makes as the first point of a day comes in. A point is kept for 30 days, and its daily total
+for good. The role can't delete a point: the clean-up asks the database to drop the tables of the days before that, and the
+database takes no other day.
 
 ## A client
 
@@ -94,7 +108,9 @@ import metrics_client
 metrics_client.start("backend", url=settings.metrics_url, token=settings.metrics_token)     # once it runs, in each process
 metrics_client.stop()                                                                       # before it ends
 
-with metrics_client.recording() as points:      # in a test
+metrics_client.flush()                                  # waits until it is sent, where somebody is about to read it back
+
+with metrics_client.recording() as points:              # in a test
     ...
 ```
 

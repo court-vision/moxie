@@ -406,3 +406,100 @@ func TestBucket(t *testing.T) {
 		}
 	}
 }
+
+func TestARuleForSomeSubjects(t *testing.T) {
+	s, db := open(t)
+	rest, named := inARow(contract.Critical, 2, ""), inARow(contract.Warning, 1, "")
+	named.Subjects = []string{"rows_agree"}
+	s.mustSay(t, contract.Metric{Name: "quality.check", About: "x", Rules: []contract.Rule{rest, named}})
+	at := now().Add(-time.Minute)
+	s.mustTake(t, point("quality.check", "rows_agree", contract.Failed, at), point("quality.check", "no_orphans", contract.Failed, at))
+	if got := one[string](t, db, `SELECT string_agg(subject || ' ' || level, ',') FROM ops.alerts`); got != "rows_agree warning" {
+		t.Errorf("open: %s", got)
+	}
+	// The next build no longer has the rule by name, so what it opened is closed
+	s.mustSay(t, contract.Metric{Name: "quality.check", About: "x", Rules: []contract.Rule{rest}})
+	if got := one[string](t, db, `SELECT closed_by FROM ops.alerts`); got != "rule gone" {
+		t.Errorf("closed by %q", got)
+	}
+}
+
+func subjects(alerts []Alert) string {
+	var out []string
+	for _, a := range alerts {
+		out = append(out, a.Subject)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestTheMorning(t *testing.T) {
+	s, db := open(t)
+	row := func(subject, level, opened, closed, by string, quiet, told bool) {
+		t.Helper()
+		if _, err := db.Exec(t.Context(), `
+			INSERT INTO ops.alerts (key, service, metric, subject, level, title, what_to_do, opened_at, last_at, failures, closed_at,
+			                        closed_by, quiet, told_open_at)
+			VALUES ($1, 'data-platform', 'm', $1, $2, 't', 'd', now() - $3::interval, now(), 1, now() - nullif($4, '')::interval,
+			        nullif($5, ''), $6, CASE WHEN $7 THEN now() END)`, subject, level, opened, closed, by, quiet, told); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row("open", "warning", "3 hours", "", "", false, false)
+	row("over", "warning", "3 hours", "2 hours", "well", false, false)
+	row("old-news", "warning", "5 days", "4 days", "well", false, false)
+	row("rule-gone", "warning", "3 hours", "2 hours", "rule gone", false, false)
+	row("told", "warning", "3 days", "", "", false, true)
+	row("flicker", "warning", "3 hours", "2 hours", "well", true, false)
+	row("back", "warning", "3 hours", "", "", true, false)
+	row("back-to-stay", "warning", "25 hours", "", "", true, false)
+	row("critical", "critical", "3 days", "", "", false, true)
+	row("critical-untold", "critical", "1 minute", "", "", false, false)
+	row("critical-over", "critical", "3 days", "1 day", "well", false, true)
+
+	m, err := s.Morning(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := subjects(m.New); got != "back-to-stay open over" {
+		t.Errorf("new: %s", got)
+	}
+	if got := subjects(m.Back); got != "back flicker" {
+		t.Errorf("back: %s", got)
+	}
+	if got := subjects(m.Critical); got != "critical" {
+		t.Errorf("critical: %s", got)
+	}
+	if err := s.ToldMorning(t.Context(), m); err != nil {
+		t.Fatal(err)
+	}
+	if m, err = s.Morning(t.Context()); err != nil || len(m.New)+len(m.Back) != 0 || len(m.Critical) != 1 {
+		t.Errorf("the next one: %+v, %v", m, err)
+	}
+}
+
+func TestOldDaysGo(t *testing.T) {
+	s, db := open(t)
+	s.mustTake(t, point("job.run", "news", contract.OK, now()))
+	today := now().Truncate(24 * time.Hour)
+	for _, ago := range []int{29, 30, 31, 40} {
+		if _, err := db.Exec(t.Context(), `SELECT ops.metric_points_day($1::text::date)`, dayOf(today.AddDate(0, 0, -ago))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []int{2, 0} {
+		if days, err := s.DropOldDays(t.Context()); err != nil || days != want {
+			t.Errorf("dropped %d days and not %d, %v", days, want, err)
+		}
+	}
+	if n := one[int](t, db, `SELECT count(*) FROM pg_inherits WHERE inhparent = 'ops.metric_points'::regclass
+		AND inhrelid IN (to_regclass('ops.metric_points_' || to_char($1::text::date, 'YYYYMMDD')))`, dayOf(today.AddDate(0, 0, -30))); n != 1 {
+		t.Error("the thirtieth day is gone too")
+	}
+	if n := one[int](t, db, `SELECT count(*) FROM ops.metric_points`); n != 1 {
+		t.Errorf("%d points are left", n)
+	}
+	// Nobody can ask for more than that
+	if _, err := s.pool.Exec(t.Context(), `SELECT ops.metric_points_drop(current_date - 29)`); err == nil {
+		t.Error("a day of the last 30 can be dropped")
+	}
+}

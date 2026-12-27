@@ -8,7 +8,7 @@ import logging
 import math
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -22,13 +22,17 @@ NAME = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9_]+)*")
 LONGEST = {"name": 64, "about": 300, "subject": 64, "unit": 16, "across": 64, "title": 120, "do": 500}     # as the contract has it
 
 
-def in_a_row(count: int, *, level: metrics.Level, title: str, do: str, across: Optional[str] = None) -> metrics.Rule:
+def in_a_row(count: int, *, level: metrics.Level, title: str, do: str, across: Optional[str] = None,
+             subjects: Iterable[str] = ()) -> metrics.Rule:
     """An alert once so many have failed one after another. `across` names a label: the failures then have to come from
-    so many different ones of it, whatever their subject. `do` says what to do about it, and an alert that can't say so
-    is noise."""
+    so many different ones of it, whatever their subject. `subjects` says which ones the rule is for: a rule without any is
+    for those that no other rule of the metric names. `do` says what to do about it, and an alert that can't say so is
+    noise."""
     rule: metrics.Rule = {"kind": "in_a_row", "count": count, "level": level, "title": title, "do": do}
     if across:
         rule["across"] = across
+    if named := sorted(subjects):
+        rule["subjects"] = named
     return rule
 
 
@@ -54,6 +58,8 @@ class Metric:
             for what, most in LONGEST.items():
                 if len(said.get(what, "")) > most:
                     raise ValueError(f"{name}: its `{what}` is longer than {most} characters")
+        if any("across" in rule for rule in rules) and any("subjects" in rule for rule in rules):
+            raise ValueError(f"{name}: a rule across a label and a rule for some subjects can't be on one metric")
         client.know(self.said)
 
     def ok(self, *, value: Optional[float] = None, detail: Any = None, at: Optional[datetime] = None, **labels: Any) -> None:
