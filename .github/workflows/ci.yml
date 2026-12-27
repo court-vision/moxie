@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: metrics
+          POSTGRES_USER: cv
+          POSTGRES_PASSWORD: cv
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U cv -d metrics"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      TEST_ADMIN_URL: postgresql://cv:cv@127.0.0.1:5432/metrics
+      TEST_DATABASE_URL: postgresql://metrics_writer:x@127.0.0.1:5432/metrics
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The tables are the backend's. A change to both has a branch of the same name in each.
+      - name: Where the tables are written
+        id: backend
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          if git ls-remote --exit-code --heads https://github.com/court-vision/backend "refs/heads/$BRANCH" > /dev/null; then
+            echo "ref=$BRANCH" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout the migrations
+        uses: actions/checkout@v4
+        with:
+          repository: court-vision/backend
+          ref: ${{ steps.backend.outputs.ref }}
+          path: backend
+          sparse-checkout: migrations
+
+      - name: The test database
+        run: scripts/test-database.sh backend "$TEST_ADMIN_URL"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Format
+        run: test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: The service
+        run: go test -race -count=1 ./...
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # After the service's own tests: these run the service too, on the same database
+      - name: The Python client
+        working-directory: clients/python
+        run: |
+          pip install -q -r requirements-dev.txt
+          pyright
+          python -m pytest -q
+
+      - name: The image builds
+        run: docker build -q -t moxie .
+
+  # What the other services may send, for the type registry, and what of the notifier's messages is used here.
+  contract:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Write the contract
+        run: go run ./cmd/moxie contract > "$RUNNER_TEMP/metrics.json"
+
+      - name: Say which messages are used here
+        uses: court-vision/typestry/uses@3c8577fb8677cdf47c2d91f06f528e8372203232
+        with:
+          reader: moxie
+
+      - name: Leave the contract for the registry job
+        uses: actions/upload-artifact@v7
+        with:
+          name: contract
+          path: ${{ runner.temp }}/metrics.json
+          if-no-files-found: error
+          overwrite: true
+
+  # The registry's key is in a job of its own: whatever the other one installed could take it from there.
+  # So this one checks nothing out and installs nothing, and is handed what it sends (typestry refuses
+  # the key beside a checkout).
+  registry:
+    needs: contract
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Get the contract
+        uses: actions/download-artifact@v8
+        with:
+          name: contract
+
+      - name: Publish it
+        uses: court-vision/typestry@3c8577fb8677cdf47c2d91f06f528e8372203232
+        with:
+          service: metrics
+          document: metrics.json
+          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
+
+      - name: Tell it which messages are used here
+        uses: court-vision/typestry/tell@3c8577fb8677cdf47c2d91f06f528e8372203232
+        with:
+          reader: moxie
+          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}

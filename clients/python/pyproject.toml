@@ -1,0 +1,30 @@
+# Installed by commit, never published:
+#   metrics-client @ https://github.com/court-vision/moxie/archive/<commit>.tar.gz#subdirectory=clients/python
+# The messages are typestry's (its `metrics` document). A service pins typestry itself, so it isn't pinned here.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metrics-client"
+version = "0.1.0"
+description = "Says what a service measures, and sends it to the metrics proxy."
+requires-python = ">=3.12"
+dependencies = ["typestry"]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pyright>=1.1.414"]
+
+[tool.setuptools]
+packages = ["metrics_client"]
+
+[tool.setuptools.package-data]
+metrics_client = ["py.typed"]
+
+[tool.pyright]
+include = ["metrics_client", "tests"]
+typeCheckingMode = "strict"
+reportPrivateUsage = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
