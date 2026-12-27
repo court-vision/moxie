@@ -94,3 +94,6 @@ def test_a_rule_for_some_subjects():
     assert rule.get("subjects") == ["a", "b"] and "subjects" not in in_a_row(9, level="critical", title="t", do="d")
     with pytest.raises(ValueError, match="across a label"):
         metric("rules.clash", "x", alert=[rule, in_a_row(3, across="team", level="critical", title="t", do="d")])
+    metric("rules.no_clash", "x", alert={**in_a_row(3, across="team", level="critical", title="t", do="d"), "subjects": []})
+    with pytest.raises(ValueError, match="200 subjects at most"):
+        metric("rules.many", "x", alert={**rule, "subjects": [str(i) for i in range(201)]})

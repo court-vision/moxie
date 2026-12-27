@@ -381,6 +381,11 @@ func (s *Store) Declare(ctx context.Context, said contract.Metrics) (map[string]
 			if m.Rules == nil {
 				m.Rules = []contract.Rule{}
 			}
+			for _, rule := range m.Rules {
+				for i, subject := range rule.Subjects {
+					rule.Subjects[i] = cut(subject, maxLabel) // as its points are kept, or the rule finds none of them
+				}
+			}
 			raw, err := json.Marshal(m.Rules)
 			if err != nil {
 				return err
@@ -456,18 +461,17 @@ type Alert struct {
 	Failures int
 }
 
-// alerts reads them as the struct has them. A condition follows it.
-const alerts = `
-		SELECT id, service, metric, subject, title, what_to_do, coalesce(why, ''), opened_at, last_at, closed_at, failures
-		FROM ops.alerts
-		WHERE `
+// columns are an alert as the struct has it.
+const columns = `id, service, metric, subject, title, what_to_do, coalesce(why, ''), opened_at, last_at, closed_at, failures`
 
 // Untold are the critical alerts that nobody has heard of yet, and the ones that are over and nobody has heard that. One
 // that was over before it could be told is told as over: what became of the first message may only be unknown here. After a
 // day it is no news any more, and stays on the page.
 func (s *Store) Untold(ctx context.Context) ([]Alert, error) {
-	rows, err := s.pool.Query(ctx, alerts+`
-		level = 'critical'
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+columns+`
+		FROM ops.alerts
+		WHERE level = 'critical'
 		  AND ((closed_at IS NULL AND told_open_at IS NULL)
 		       OR (closed_by = 'well' AND told_closed_at IS NULL
 		           AND (told_open_at IS NOT NULL OR closed_at > now() - interval '1 day')))
@@ -494,10 +498,8 @@ type Morning struct {
 	New []Alert
 	// Back came back within a day of closing. They are worth no email of their own.
 	Back []Alert
-	// Critical are the critical ones that were told, and that nothing has ended since.
+	// Critical are the critical ones that are open, also one whose own message hasn't gone out yet.
 	Critical []Alert
-	// Went is whether the owners have read of a warning today: this morning's email has gone.
-	Went bool
 }
 
 const (
@@ -507,31 +509,35 @@ const (
 	lasts = 24 * time.Hour
 )
 
-// Morning reads what is open, and what came and went. Today is when the owners' day began.
-func (s *Store) Morning(ctx context.Context, today time.Time) (Morning, error) {
+// Morning reads what is open, and what came and went. It is one look at the table: with one for each part, a warning that
+// closes in between would be in two of them.
+func (s *Store) Morning(ctx context.Context) (Morning, error) {
 	now := s.now()
-	read := func(which string, args ...any) ([]Alert, error) {
-		rows, err := s.pool.Query(ctx, alerts+which+` ORDER BY service, metric, subject, opened_at`, args...)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[Alert])
+	rows, err := s.pool.Query(ctx, `
+		SELECT CASE WHEN level = 'critical' THEN 'critical'
+		            WHEN NOT quiet OR (closed_at IS NULL AND opened_at <= $2) THEN 'new'
+		            ELSE 'back' END,
+		       `+columns+`
+		FROM ops.alerts
+		WHERE (level = 'critical' AND closed_at IS NULL)
+		   OR (level = 'warning' AND told_open_at IS NULL AND (closed_at IS NULL OR (closed_by = 'well' AND closed_at > $1)))
+		ORDER BY service, metric, subject, opened_at`, now.Add(-news), now.Add(-lasts))
+	if err != nil {
+		return Morning{}, err
 	}
-	const untold = `level = 'warning' AND told_open_at IS NULL
-		AND (closed_at IS NULL OR (closed_by = 'well' AND closed_at > $1)) AND `
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+		Part string
+		Alert
+	}])
+	if err != nil {
+		return Morning{}, err
+	}
 	var m Morning
-	var err error
-	if m.New, err = read(untold+`(NOT quiet OR (closed_at IS NULL AND opened_at <= $2))`, now.Add(-news), now.Add(-lasts)); err != nil {
-		return m, err
+	part := map[string]*[]Alert{"new": &m.New, "back": &m.Back, "critical": &m.Critical}
+	for _, f := range found {
+		*part[f.Part] = append(*part[f.Part], f.Alert)
 	}
-	if m.Back, err = read(untold+`quiet AND NOT (closed_at IS NULL AND opened_at <= $2)`, now.Add(-news), now.Add(-lasts)); err != nil {
-		return m, err
-	}
-	if m.Critical, err = read(`level = 'critical' AND closed_at IS NULL AND told_open_at IS NOT NULL`); err != nil {
-		return m, err
-	}
-	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM ops.alerts WHERE level = 'warning' AND told_open_at >= $1)`, today).Scan(&m.Went)
-	return m, err
+	return m, nil
 }
 
 // ToldMorning notes that somebody read of these.

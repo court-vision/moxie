@@ -410,16 +410,24 @@ func TestBucket(t *testing.T) {
 func TestARuleForSomeSubjects(t *testing.T) {
 	s, db := open(t)
 	rest, named := inARow(contract.Critical, 2, ""), inARow(contract.Warning, 1, "")
-	named.Subjects = []string{"rows_agree"}
+	long := strings.Repeat("x", maxLabel+1) // its points are kept under a shorter name, and the rule still has to find them
+	named.Subjects = []string{"rows_agree", long}
 	s.mustSay(t, contract.Metric{Name: "quality.check", About: "x", Rules: []contract.Rule{rest, named}})
 	at := now().Add(-time.Minute)
-	s.mustTake(t, point("quality.check", "rows_agree", contract.Failed, at), point("quality.check", "no_orphans", contract.Failed, at))
-	if got := one[string](t, db, `SELECT string_agg(subject || ' ' || level, ',') FROM ops.alerts`); got != "rows_agree warning" {
+	s.mustTake(t, point("quality.check", "rows_agree", contract.Failed, at), point("quality.check", "no_orphans", contract.Failed, at),
+		point("quality.check", long, contract.Failed, at))
+	const open = `SELECT string_agg(left(subject, 10) || ' ' || level, ', ' ORDER BY subject) FROM ops.alerts WHERE closed_at IS NULL`
+	if got := one[string](t, db, open); got != "rows_agree warning, xxxxxxxxxx warning" {
 		t.Errorf("open: %s", got)
+	}
+	named.Subjects = []string{"rows_agree", long}
+	s.mustSay(t, contract.Metric{Name: "quality.check", About: "x", Rules: []contract.Rule{rest, named}})
+	if got := one[string](t, db, open); got != "rows_agree warning, xxxxxxxxxx warning" {
+		t.Errorf("open after a deploy that changed nothing: %s", got)
 	}
 	// The next build no longer has the rule by name, so what it opened is closed
 	s.mustSay(t, contract.Metric{Name: "quality.check", About: "x", Rules: []contract.Rule{rest}})
-	if got := one[string](t, db, `SELECT closed_by FROM ops.alerts`); got != "rule gone" {
+	if got := one[string](t, db, `SELECT string_agg(DISTINCT closed_by, ',') FROM ops.alerts`); got != "rule gone" {
 		t.Errorf("closed by %q", got)
 	}
 }
@@ -456,16 +464,9 @@ func TestTheMorning(t *testing.T) {
 	row("critical-untold", "critical", "1 minute", "", "", false, false)
 	row("critical-over", "critical", "3 days", "1 day", "well", false, true)
 
-	today := now().Add(-time.Hour)
-	if _, err := db.Exec(t.Context(), `UPDATE ops.alerts SET told_open_at = $1 WHERE subject = 'told'`, today.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	m, err := s.Morning(t.Context(), today)
+	m, err := s.Morning(t.Context())
 	if err != nil {
 		t.Fatal(err)
-	}
-	if m.Went {
-		t.Error("yesterday's email is today's")
 	}
 	if got := subjects(m.New); got != "back-to-stay open over" {
 		t.Errorf("new: %s", got)
@@ -473,13 +474,13 @@ func TestTheMorning(t *testing.T) {
 	if got := subjects(m.Back); got != "back flicker" {
 		t.Errorf("back: %s", got)
 	}
-	if got := subjects(m.Critical); got != "critical" {
+	if got := subjects(m.Critical); got != "critical critical-untold" {
 		t.Errorf("critical: %s", got)
 	}
 	if err := s.ToldMorning(t.Context(), m); err != nil {
 		t.Fatal(err)
 	}
-	if m, err = s.Morning(t.Context(), today); err != nil || len(m.New)+len(m.Back) != 0 || len(m.Critical) != 1 || !m.Went {
+	if m, err = s.Morning(t.Context()); err != nil || len(m.New)+len(m.Back) != 0 || len(m.Critical) != 2 {
 		t.Errorf("the next one: %+v, %v", m, err)
 	}
 }

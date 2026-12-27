@@ -20,6 +20,7 @@ log = logging.getLogger("metrics_client")
 
 NAME = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9_]+)*")
 LONGEST = {"name": 64, "about": 300, "subject": 64, "unit": 16, "across": 64, "title": 120, "do": 500}     # as the contract has it
+MOST_SUBJECTS = 200
 
 
 def in_a_row(count: int, *, level: metrics.Level, title: str, do: str, across: Optional[str] = None,
@@ -54,11 +55,13 @@ class Metric:
         if rules:
             self.said["rules"] = rules
         # The proxy refuses a list with one of these too long in it, and then no rule of the service is looked at
+        if any(len(rule.get("subjects", ())) > MOST_SUBJECTS for rule in rules):
+            raise ValueError(f"{name}: a rule is for {MOST_SUBJECTS} subjects at most. One without any is for all the others")
         for said in (self.said, *rules):
             for what, most in LONGEST.items():
                 if len(said.get(what, "")) > most:
                     raise ValueError(f"{name}: its `{what}` is longer than {most} characters")
-        if any("across" in rule for rule in rules) and any("subjects" in rule for rule in rules):
+        if any(rule.get("across") for rule in rules) and any(rule.get("subjects") for rule in rules):
             raise ValueError(f"{name}: a rule across a label and a rule for some subjects can't be on one metric")
         client.know(self.said)
 

@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,11 +12,10 @@ import (
 	"github.com/court-vision/moxie/internal/store"
 )
 
-// Morning is the one email of the morning, and whether there is anything to send: a new warning, or a critical alert that
-// nobody has put right. What came back within a day is only in it when it goes anyway. When it has gone already, because an
-// answer got lost and the job is run again, only a new warning is worth another.
-func Morning(m store.Morning, page string, now time.Time) (Message, bool) {
-	if len(m.New) == 0 && (len(m.Critical) == 0 || m.Went) {
+// Morning is the one email of the morning, and whether there is one: only a new warning sends it. What came back within a day,
+// and a critical alert that nobody has put right, are only in it when it goes anyway.
+func Morning(m store.Morning, page string) (Message, bool) {
+	if len(m.New) == 0 {
 		return Message{}, false
 	}
 	var over []store.Alert
@@ -47,12 +47,15 @@ func Morning(m store.Morning, page string, now time.Time) (Message, bool) {
 	if things == 1 {
 		subject = title(slices.Concat(m.Critical, m.New)[0])
 	}
-	// Asked twice in a morning, the same news goes once. Anything newer makes another name of it.
-	var newest int64
-	for _, a := range slices.Concat(m.New, m.Back, m.Critical) {
-		newest = max(newest, a.ID)
+	// Its name is which warnings it tells of. Asked again before they were noted as told, the same ones go once. With one more
+	// among them it is another email, or that one would be noted as told and never sent.
+	var ids []int64
+	for _, a := range slices.Concat(m.New, m.Back) {
+		ids = append(ids, a.ID)
 	}
-	name := fmt.Sprintf("%smorning-%s-%d", Named, now.In(Eastern).Format(time.DateOnly), newest)
+	slices.Sort(ids)
+	of := sha256.Sum256(fmt.Append(nil, ids))
+	name := fmt.Sprintf("%smorning-%x", Named, of[:8])
 	return Message{Key: name, Tag: name, By: notifier.WayEmail, Title: subject, Body: strings.Join(parts, "\n\n\n"), URL: page}, true
 }
 

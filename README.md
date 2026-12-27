@@ -76,13 +76,16 @@ The types come from [typestry](https://github.com/court-vision/typestry), as its
   tries again, up to a minute apart, and the next build takes over what this one didn't get to.
   One that was over before it could be told is told as over, for a day.
 - A warning waits for the morning: one email has every warning that is new since the last one, what to do about each, and the
-  critical ones that are still open. There is no email when nothing is new. One that is over is in it for two days, and one
+  critical ones that are still open. There is no email without a new warning. One that is over is in it for two days, and one
   that came back within a day of closing sends none by itself. Once told, a warning is on the page until it closes.
 - When nothing can be saved for 45 seconds, the owners hear that too. It is the one alert that is kept in memory.
 
 There is one kind of rule so far, so many failures in a row, for one subject or across different values of a label. A rule may
 name the subjects it is for, and one that names none is for the rest: a job that runs every five seconds takes more failures
 than one that runs at night. Another kind of rule comes with the first metric that needs it.
+
+A rule counts the points that are kept, so it looks back 30 days at most. For something that comes round once a week, ask for
+no more than four in a row.
 
 ## The tables
 
@@ -108,7 +111,8 @@ import metrics_client
 metrics_client.start("backend", url=settings.metrics_url, token=settings.metrics_token)     # once it runs, in each process
 metrics_client.stop()                                                                       # before it ends
 
-metrics_client.flush()                                  # waits until it is sent, where somebody is about to read it back
+if not metrics_client.flush(5):                         # where somebody is about to read it back: waits until it is sent
+    ...                                                 # it isn't, after 5 seconds. It is still tried, unless it was refused
 
 with metrics_client.recording() as points:              # in a test
     ...
