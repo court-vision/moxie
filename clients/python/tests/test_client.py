@@ -237,6 +237,52 @@ def test_a_flush_waits_until_what_there_is_is_sent():
     client.stop(5)
 
 
+def test_a_flush_waits_for_no_batch_to_fill():
+    proxy = Proxy(full=2)
+    client = started(proxy)
+    with client._changed:                   # all five are there before the first leaves
+        for _ in range(5):
+            client.add(point())
+    assert client.flush(5) and proxy.batches == [2, 2, 1]
+
+
+def test_a_flush_of_what_nobody_takes():
+    proxy = Proxy()
+    client = started(proxy)
+
+    def refuses(nth: int) -> None:
+        raise Refused("422")
+
+    proxy.says = refuses
+    client.add(point())
+    assert not client.flush(5) and not [p for p in client._queue if p["metric"] == "m"]
+
+    proxy.says = lambda nth: None
+    client.add(point())
+    assert client.flush(5)                  # what was lost before is not of this one
+    client.stop(5)
+
+
+def test_a_flush_that_the_end_cuts_short():
+    proxy = Proxy()
+    client = started(proxy)
+    answer = threading.Event()
+
+    def slowly(nth: int) -> None:
+        answer.wait(5)
+
+    proxy.says = slowly
+    client.add(point())
+    said: list[bool] = []
+    waits = threading.Thread(target=lambda: said.append(client.flush(5)))
+    waits.start()
+    until(lambda: proxy.asked)
+    client.stop(0.01)
+    waits.join(5)
+    answer.set()
+    assert said == [False]
+
+
 def test_an_answer_that_comes_after_the_end(caplog: pytest.LogCaptureFixture):
     proxy = Proxy(full=1)
     client = started(proxy)

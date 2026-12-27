@@ -456,9 +456,16 @@ func TestTheMorning(t *testing.T) {
 	row("critical-untold", "critical", "1 minute", "", "", false, false)
 	row("critical-over", "critical", "3 days", "1 day", "well", false, true)
 
-	m, err := s.Morning(t.Context())
+	today := now().Add(-time.Hour)
+	if _, err := db.Exec(t.Context(), `UPDATE ops.alerts SET told_open_at = $1 WHERE subject = 'told'`, today.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.Morning(t.Context(), today)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if m.Went {
+		t.Error("yesterday's email is today's")
 	}
 	if got := subjects(m.New); got != "back-to-stay open over" {
 		t.Errorf("new: %s", got)
@@ -472,7 +479,7 @@ func TestTheMorning(t *testing.T) {
 	if err := s.ToldMorning(t.Context(), m); err != nil {
 		t.Fatal(err)
 	}
-	if m, err = s.Morning(t.Context()); err != nil || len(m.New)+len(m.Back) != 0 || len(m.Critical) != 1 {
+	if m, err = s.Morning(t.Context(), today); err != nil || len(m.New)+len(m.Back) != 0 || len(m.Critical) != 1 || !m.Went {
 		t.Errorf("the next one: %+v, %v", m, err)
 	}
 }

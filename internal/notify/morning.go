@@ -12,9 +12,10 @@ import (
 )
 
 // Morning is the one email of the morning, and whether there is anything to send: a new warning, or a critical alert that
-// nobody has put right. What came back within a day is only in it when it goes anyway.
+// nobody has put right. What came back within a day is only in it when it goes anyway. When it has gone already, because an
+// answer got lost and the job is run again, only a new warning is worth another.
 func Morning(m store.Morning, page string, now time.Time) (Message, bool) {
-	if len(m.New) == 0 && len(m.Critical) == 0 {
+	if len(m.New) == 0 && (len(m.Critical) == 0 || m.Went) {
 		return Message{}, false
 	}
 	var over []store.Alert

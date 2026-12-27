@@ -63,7 +63,9 @@ class Client:
         self._pace = FIRST_PACE
         self._queue: deque[metrics.Point] = deque()
         self._sending = 0           # how many at its front are on their way
-        self._lost = 0
+        self._lost = 0              # let go of, and not told yet
+        self._ever_lost = 0
+        self._flushes = 0           # how many wait for it all to be sent
         self._to_say: set[str] = set()
         self._said_all = False      # whether the whole list was said since the start
         self._urgent = False
@@ -90,20 +92,23 @@ class Client:
         with self._changed:
             if self._queue:
                 log.warning("metrics_left_at_the_end: %d points", len(self._queue))
+            self._ever_lost += len(self._queue)
             self._post = None
             self._queue.clear()
             self._sending = 0       # an answer may still come, and then there is nothing of it left to let go of
             self._changed.notify_all()
 
     def flush(self, timeout: float) -> bool:
-        """Sends what there is without waiting for more, and says whether it all left in that time."""
+        """Sends what there is without waiting for more, and says whether it was all taken in that time."""
         with self._changed:
             if not self._queue:
                 return True
-            last = self._queue[-1]
-            self._urgent = True
+            last, lost = self._queue[-1], self._ever_lost
+            self._flushes += 1
             self._changed.notify_all()
-            return self._changed.wait_for(lambda: not any(point is last for point in self._queue), timeout)
+            left = self._changed.wait_for(lambda: not any(point is last for point in self._queue), timeout)
+            self._flushes -= 1
+            return left and self._ever_lost == lost
 
     def know(self, metric: metrics.Metric) -> None:
         with self._changed:
@@ -141,6 +146,7 @@ class Client:
         if waiting:
             del self._queue[next((i for i in waiting if self._queue[i]["outcome"] != "failed"), waiting[0])]
             self._lost += 1
+            self._ever_lost += 1
 
     # The thread. It starts with the first thing to send and ends with the last.
 
@@ -182,7 +188,8 @@ class Client:
 
     def _gather(self) -> None:
         self._changed.wait_for(
-            lambda: self._stopping or self._urgent or self._to_say or len(self._queue) >= self._pace["full"],
+            lambda: (self._stopping or self._urgent or self._flushes or self._to_say
+                     or len(self._queue) >= self._pace["full"]),
             self._pace["gather_ms"] / 1000)
 
     def _say(self, post: Post) -> bool:
@@ -240,6 +247,7 @@ class Client:
                 self._queue.popleft()
             if lost:
                 self._lost += self._sending
+                self._ever_lost += self._sending
             self._sending = 0
             self._changed.notify_all()
 
@@ -312,7 +320,7 @@ def stop(timeout: float = 5.0) -> None:
 
 def flush(timeout: float = 5.0) -> bool:
     """Call it only where somebody is about to read what was just measured: it waits until that is sent, and says whether
-    it was in that time."""
+    all of it was taken in that time."""
     return _client.flush(timeout)
 
 

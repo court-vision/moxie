@@ -15,11 +15,15 @@ import (
 
 type table struct {
 	morning store.Morning
+	today   time.Time
 	told    int
 	err     error
 }
 
-func (f *table) Morning(context.Context) (store.Morning, error) { return f.morning, f.err }
+func (f *table) Morning(_ context.Context, today time.Time) (store.Morning, error) {
+	f.today = today
+	return f.morning, f.err
+}
 func (f *table) ToldMorning(_ context.Context, m store.Morning) error {
 	f.told += len(m.New) + len(m.Back)
 	return f.err
@@ -73,6 +77,9 @@ func TestTheMorning(t *testing.T) {
 	done, err := run(f, i)
 	if err != nil || len(i.got) != 2 || f.told != 2 || !done.DueAt.Equal(now.AddDate(0, 0, 1)) || done.Did != "2 warnings told, 0 critical still open" {
 		t.Errorf("%+v %v, %d sent, %d told", done, err, len(i.got), f.told)
+	}
+	if want := time.Date(2026, 12, 28, 5, 0, 0, 0, time.UTC); !f.today.Equal(want) {
+		t.Errorf("the day in New York began at %s and not %s", f.today, want)
 	}
 	f, i = &table{}, &inbox{}
 	if done, err = run(f, i); err != nil || len(i.got) != 0 || done.Did != "nothing new" {

@@ -15,7 +15,7 @@ import (
 )
 
 type Store interface {
-	Morning(ctx context.Context) (store.Morning, error)
+	Morning(ctx context.Context, today time.Time) (store.Morning, error)
 	ToldMorning(ctx context.Context, m store.Morning) error
 	DropOldDays(ctx context.Context) (int, error)
 }
@@ -73,11 +73,12 @@ func (j Jobs) morning(ctx context.Context) (string, error) {
 	if j.Sender == nil || len(j.Owners) == 0 {
 		return "nobody to tell", nil
 	}
-	found, err := j.Store.Morning(ctx)
+	now := j.Now().In(notify.Eastern)
+	found, err := j.Store.Morning(ctx, time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, notify.Eastern))
 	if err != nil {
 		return "", err
 	}
-	message, any := notify.Morning(found, j.Page, j.Now())
+	message, any := notify.Morning(found, j.Page, now)
 	if !any {
 		return "nothing new", nil
 	}

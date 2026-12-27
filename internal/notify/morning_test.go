@@ -65,7 +65,18 @@ https://example.com/metrics`
 	if m, _ := Morning(store.Morning{New: []store.Alert{quality(3, "rows_agree", "", 0)}}, "", now); m.Title != "A data check failed: rows_agree" {
 		t.Errorf("one thing is titled %q", m.Title)
 	}
-	for name, quiet := range map[string]store.Morning{"nothing": {}, "a flicker": {Back: []store.Alert{quality(9, "flickers", "", 0)}}} {
+	for name, loud := range map[string]store.Morning{
+		"a critical one alone": {Critical: []store.Alert{critical}},
+		"a new one, later":     {New: []store.Alert{quality(3, "rows_agree", "", 0)}, Critical: []store.Alert{critical}, Went: true},
+	} {
+		if _, any := Morning(loud, "", now); !any {
+			t.Errorf("no email goes for %s", name)
+		}
+	}
+	for name, quiet := range map[string]store.Morning{
+		"nothing": {}, "a flicker": {Back: []store.Alert{quality(9, "flickers", "", 0)}},
+		"a critical one that this morning's had": {Critical: []store.Alert{critical}, Went: true},
+	} {
 		if _, any := Morning(quiet, "", now); any {
 			t.Errorf("an email goes for %s", name)
 		}

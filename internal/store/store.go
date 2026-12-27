@@ -496,6 +496,8 @@ type Morning struct {
 	Back []Alert
 	// Critical are the critical ones that were told, and that nothing has ended since.
 	Critical []Alert
+	// Went is whether the owners have read of a warning today: this morning's email has gone.
+	Went bool
 }
 
 const (
@@ -505,8 +507,8 @@ const (
 	lasts = 24 * time.Hour
 )
 
-// Morning reads what is open, and what came and went.
-func (s *Store) Morning(ctx context.Context) (Morning, error) {
+// Morning reads what is open, and what came and went. Today is when the owners' day began.
+func (s *Store) Morning(ctx context.Context, today time.Time) (Morning, error) {
 	now := s.now()
 	read := func(which string, args ...any) ([]Alert, error) {
 		rows, err := s.pool.Query(ctx, alerts+which+` ORDER BY service, metric, subject, opened_at`, args...)
@@ -525,7 +527,10 @@ func (s *Store) Morning(ctx context.Context) (Morning, error) {
 	if m.Back, err = read(untold+`quiet AND NOT (closed_at IS NULL AND opened_at <= $2)`, now.Add(-news), now.Add(-lasts)); err != nil {
 		return m, err
 	}
-	m.Critical, err = read(`level = 'critical' AND closed_at IS NULL AND told_open_at IS NOT NULL`)
+	if m.Critical, err = read(`level = 'critical' AND closed_at IS NULL AND told_open_at IS NOT NULL`); err != nil {
+		return m, err
+	}
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM ops.alerts WHERE level = 'warning' AND told_open_at >= $1)`, today).Scan(&m.Went)
 	return m, err
 }
 
