@@ -1,6 +1,7 @@
 """What a service writes in its code, and the points that come of it."""
 
 import asyncio
+import time
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
@@ -162,6 +163,18 @@ def test_a_timed_task_that_is_given_up():
                 asyncio.run(one())
     assert [(p.get("subject"), p["outcome"], p.get("why")) for p in points] == [
         ("given up outside", "refused", "called off"), ("given up inside", "failed", "TimeoutError")]
+
+
+def test_one_run_that_is_used_twice():
+    with recording() as points:
+        run = MOVES.timed(source="pickup", team=25)
+        with run:
+            time.sleep(0.02)
+        with run:
+            pass
+    assert [(p.get("subject"), p.get("labels")) for p in points] == [("pickup", {"team": "25"})] * 2
+    first, second = (p.get("value", 0) for p in points)
+    assert second < 20 <= first
 
 
 def test_timing_never_raises():

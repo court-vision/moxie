@@ -42,6 +42,28 @@ func TestHowARunEnds(t *testing.T) {
 	}
 }
 
+// A nil of a type of its own is an error to whoever gets it, and asking it for what is in it panics.
+type wrapped struct{ inside error }
+
+func (w *wrapped) Error() string { return "somebody's words" }
+func (w *wrapped) Unwrap() error { return w.inside }
+
+func TestAnErrorThatCantBeAsked(t *testing.T) {
+	points := recorded(t, func() {
+		err := func() (err error) {
+			defer moves.Begin().End(&err)
+			var none *wrapped
+			return none
+		}()
+		if none, is := err.(*wrapped); !is || none != nil {
+			t.Errorf("it hands back %#v", err)
+		}
+	})
+	if len(points) != 1 || string(points[0].Outcome) != "failed" || why(points[0]) != "*metrics_test.wrapped" {
+		t.Errorf("%+v, %q", points, why(points[0]))
+	}
+}
+
 type codeError int
 
 func (c codeError) Error() string { return fmt.Sprintf("answered %d to somebody", int(c)) }

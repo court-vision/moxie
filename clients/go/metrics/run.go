@@ -87,12 +87,8 @@ func (r *Run) end(took time.Duration, err error, broke bool) {
 	case r.outcome != "":
 	case broke:
 		r.outcome, r.why = metrics.OutcomeFailed, "it panicked"
-	case err == nil:
-		r.outcome = metrics.OutcomeOk
-	case errors.Is(err, context.Canceled):
-		r.outcome, r.why = metrics.OutcomeRefused, "called off"
 	default:
-		r.outcome, r.why = metrics.OutcomeFailed, kind(err)
+		r.outcome, r.why = ended(err)
 	}
 	var more []More
 	switch r.metric.unit {
@@ -102,6 +98,24 @@ func (r *Run) end(took time.Duration, err error, broke bool) {
 		more = append(more, Value(took.Seconds()))
 	}
 	r.metric.add(r.outcome, r.why, append(more, r.more...))
+}
+
+// ended is how something ended, by its error. Asking an error what is in it runs code of its own, which panics on a nil of its type
+// that was returned as an error. That error was the caller's to hand on, and must not end in a panic because it is measured.
+func ended(err error) (outcome metrics.Outcome, why string) {
+	defer func() {
+		if recover() != nil {
+			outcome, why = metrics.OutcomeFailed, fmt.Sprintf("%T", err)
+		}
+	}()
+	switch {
+	case err == nil:
+		return metrics.OutcomeOk, ""
+	case errors.Is(err, context.Canceled):
+		return metrics.OutcomeRefused, "called off"
+	default:
+		return metrics.OutcomeFailed, kind(err)
+	}
 }
 
 // kind is an error's type, without what wraps it. One that has only words has no type to tell.

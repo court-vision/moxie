@@ -16,7 +16,8 @@ use crate::metric::{Metric, More, more};
 /// ```
 ///
 /// Its value is how long it took, if the metric's unit is ms or s. One that is dropped before it says how it ended has failed, as
-/// a panic or an early return drops it, so end it before anything that may go wrong is handed on.
+/// a panic or an early return drops it, so end it before anything that may go wrong is handed on. That goes for a future too that is
+/// dropped because its caller left: it can't be told from an early return.
 #[must_use = "it is timed until it ends, and one that is dropped has failed"]
 pub struct Run<'a> {
     pub(crate) metric: &'a Metric,

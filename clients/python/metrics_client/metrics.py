@@ -209,11 +209,11 @@ class Run:
             return
         took = time.perf_counter() - self._began
         try:
+            more: dict[str, Any] = {"value": None, "detail": None, "once": None}
             if self._metric.unit in PER_SECOND:
-                self._more.setdefault("value", took * PER_SECOND[self._metric.unit])
+                more["value"] = took * PER_SECOND[self._metric.unit]
             outcome, why = self._ended or self._by(kind)
-            self._metric._add(outcome, why, at=None, labels=self._labels,
-                              **{"value": None, "detail": None, "once": None, **self._more})
+            self._metric._add(outcome, why, at=None, labels=dict(self._labels), **{**more, **self._more})
         except Exception:
             log.exception("metric_not_recorded: %s", self._metric.name)
 

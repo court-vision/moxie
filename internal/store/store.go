@@ -619,13 +619,15 @@ const (
 	lasts = 24 * time.Hour
 )
 
-// Morning reads what is open, and what came and went. It is one look at the table: with one for each part, a warning that
+// Morning reads what is open, and what came and went. One that came back lasts since it was last over, as `opened_at` may be before
+// that: a rule about the last ones counts from the oldest of them. It is one look at the table: with one for each part, a warning that
 // closes in between would be in two of them.
 func (s *Store) Morning(ctx context.Context) (Morning, error) {
 	now := s.now()
 	rows, err := s.pool.Query(ctx, `
 		SELECT CASE WHEN level = 'critical' THEN 'critical'
-		            WHEN NOT quiet OR (closed_at IS NULL AND opened_at <= $2) THEN 'new'
+		            WHEN NOT quiet OR (closed_at IS NULL AND opened_at <= $2 AND NOT EXISTS (
+		                SELECT 1 FROM ops.alerts AS before WHERE before.key = alerts.key AND before.closed_at > $2)) THEN 'new'
 		            ELSE 'back' END,
 		       `+columns+`
 		FROM ops.alerts

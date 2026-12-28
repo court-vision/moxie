@@ -588,6 +588,9 @@ func TestTheMorning(t *testing.T) {
 	row("flicker", "warning", "3 hours", "2 hours", "well", true, false)
 	row("back", "warning", "3 hours", "", "", true, false)
 	row("back-to-stay", "warning", "25 hours", "", "", true, false)
+	// It came back three hours ago, for a rule about the last ones that counts from a failure of the day before
+	row("back-with-old-failures", "warning", "30 hours", "3 hours", "well", false, true)
+	row("back-with-old-failures", "warning", "30 hours", "", "", true, false)
 	row("critical", "critical", "3 days", "", "", false, true)
 	row("critical-untold", "critical", "1 minute", "", "", false, false)
 	row("critical-over", "critical", "3 days", "1 day", "well", false, true)
@@ -599,7 +602,7 @@ func TestTheMorning(t *testing.T) {
 	if got := subjects(m.New); got != "back-to-stay open over" {
 		t.Errorf("new: %s", got)
 	}
-	if got := subjects(m.Back); got != "back flicker" {
+	if got := subjects(m.Back); got != "back back-with-old-failures flicker" {
 		t.Errorf("back: %s", got)
 	}
 	if got := subjects(m.Critical); got != "critical critical-untold" {
