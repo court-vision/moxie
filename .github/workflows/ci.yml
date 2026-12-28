@@ -40,20 +40,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # The tables are the backend's. A change to both has a branch of the same name in each, and one on top of such a change
-      # is a pull request into it.
+      # The tables are the backend's. A change to both has a branch of the same name in each.
       - name: Where the tables are written
         id: backend
         env:
           BRANCH: ${{ github.head_ref || github.ref_name }}
-          INTO: ${{ github.base_ref || 'main' }}
         run: |
-          for ref in "$BRANCH" "$INTO" main; do
-            if git ls-remote --exit-code --heads https://github.com/court-vision/backend "refs/heads/$ref" > /dev/null; then
-              echo "ref=$ref" >> "$GITHUB_OUTPUT"
-              break
-            fi
-          done
+          if git ls-remote --exit-code --heads https://github.com/court-vision/backend "refs/heads/$BRANCH" > /dev/null; then
+            echo "ref=$BRANCH" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Checkout the migrations
         uses: actions/checkout@v4
