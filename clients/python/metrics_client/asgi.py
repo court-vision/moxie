@@ -61,30 +61,40 @@ class Timed:
             return
         at, began = datetime.now(timezone.utc), time.perf_counter()
         status: Optional[int] = None
-        ended: Optional[float] = None       # work that a service does after its answer isn't part of it
-        streams = False
+        gone = streams = told = False
+
+        def tell(status: int) -> None:
+            """Once, when the answer is over: neither work that a service does after it nor a slip there is part of it."""
+            nonlocal told
+            if not told and (route := route_of(scope)):
+                answered(scope["method"], route, status, (time.perf_counter() - began) * 1000, at=at)
+            told = True
+
+        async def hear() -> Message:
+            nonlocal gone
+            message = await receive()
+            gone = gone or message["type"] == "http.disconnect"
+            return message
 
         async def note(message: Message) -> None:
-            nonlocal status, ended, streams
+            nonlocal status, streams
             await send(message)
             if message["type"] == "http.response.start":
-                status = message["status"]
+                status = LEFT if gone else message["status"]
                 streams = any(name.lower() == b"content-type" and value.startswith(b"text/event-stream")
                               for name, value in message.get("headers", ()))
-            elif ended is None and (streams or not message.get("more_body")):
-                ended = time.perf_counter()
+            elif streams or not message.get("more_body"):
+                tell(status or 500)
 
         try:
-            await self._app(scope, receive, note)
+            await self._app(scope, hear, note)
         except asyncio.CancelledError:
-            status = status or LEFT
+            tell(status or LEFT)
             raise
         except Exception:
-            status = 500            # also when it broke halfway through an answer that began well
+            tell(500)                   # also when it broke halfway through an answer that began well
             raise
-        finally:
-            if route := route_of(scope):
-                answered(scope["method"], route, status or 500, ((ended or time.perf_counter()) - began) * 1000, at=at)
+        tell(status or 500)
 
 
 def route_of(scope: Scope) -> Optional[str]:

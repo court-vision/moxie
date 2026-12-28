@@ -12,7 +12,6 @@ import http.client
 import json
 import logging
 import os
-import random
 import threading
 import urllib.error
 import urllib.request
@@ -127,10 +126,13 @@ class Client:
             if self._post is None:
                 return
             if point["outcome"] == "ok" and (share := self._pace.get("shares", {}).get(point["metric"], 1.0)) < 1:
-                if share <= 0 or random.random() >= share:
+                # Drawn by the point's id, so what is said once for a day is in the share or not however often it is said. The
+                # same in every language's client.
+                drawn = uuid.UUID(point["id"]).int
+                if (drawn >> 80) / 2 ** 48 >= share:
                     return
                 stands_for = 1 / share
-                point["stands_for"] = int(stands_for) + (random.random() < stands_for % 1)
+                point["stands_for"] = int(stands_for) + (drawn % 2 ** 48 / 2 ** 48 < stands_for % 1)
             self._queue.append(point)
             if len(self._queue) > self._pace["hold"]:
                 self._let_go()

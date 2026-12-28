@@ -109,6 +109,51 @@ def test_an_answer_that_breaks_halfway():
     assert [p["outcome"] for p in points] == ["failed"]
 
 
+def test_what_goes_wrong_after_the_answer_isnt_the_answers():
+    async def tidies(scope: Any, receive: Any, send: Any) -> None:
+        scope["route"] = type("Route", (), {"path": "/tidies"})
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"done"})
+        raise RuntimeError("the work after it broke")
+
+    async def send(message: Any) -> None: ...
+    async def receive() -> Any: ...
+    with recording() as points, pytest.raises(RuntimeError):
+        asyncio.run(Timed(tidies)({"type": "http", "method": "GET", "path": "/tidies"}, receive, send))     # pyright: ignore[reportArgumentType]
+    assert [(p["outcome"], p.get("labels")) for p in points] == [("ok", {"status": "200"})]
+
+
+def test_an_open_stream_is_told_of_at_its_first_event():
+    async def stays(scope: Any, receive: Any, send: Any) -> None:
+        scope["route"] = type("Route", (), {"path": "/stays"})
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/event-stream")]})
+        for more in (True, True, False):
+            await send({"type": "http.response.body", "body": b"data: 1\n\n", "more_body": more})
+            seen.append(len(points))
+
+    async def send(message: Any) -> None: ...
+    async def receive() -> Any: ...
+    seen: list[int] = []
+    with recording() as points:
+        asyncio.run(Timed(stays)({"type": "http", "method": "GET", "path": "/stays"}, receive, send))     # pyright: ignore[reportArgumentType]
+    assert seen == [1, 1, 1] and len(points) == 1
+
+
+def test_a_caller_who_was_gone_before_the_answer():
+    async def slow(scope: Any, receive: Any, send: Any) -> None:
+        scope["route"] = type("Route", (), {"path": "/slow"})
+        assert (await receive())["type"] == "http.disconnect"
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    async def send(message: Any) -> None: ...
+    async def receive() -> Any:
+        return {"type": "http.disconnect"}
+    with recording() as points:
+        asyncio.run(Timed(slow)({"type": "http", "method": "GET", "path": "/slow"}, receive, send))     # pyright: ignore[reportArgumentType]
+    assert [(p["outcome"], p.get("labels")) for p in points] == [("refused", {"status": "499"})]
+
+
 def test_it_is_the_same_metric_in_every_service():
     assert REQUESTS.said == {
         "name": "api.request", "about": "A request that a service answered", "subject": "route", "unit": "ms", "rules": [
