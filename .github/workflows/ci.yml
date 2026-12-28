@@ -40,17 +40,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # The tables are the backend's. A change to both has a branch of the same name in each.
+      # The tables are the backend's. A change to both has a branch of the same name in each, and one on top of such a change
+      # is a pull request into it.
       - name: Where the tables are written
         id: backend
         env:
           BRANCH: ${{ github.head_ref || github.ref_name }}
+          INTO: ${{ github.base_ref || 'main' }}
         run: |
-          if git ls-remote --exit-code --heads https://github.com/court-vision/backend "refs/heads/$BRANCH" > /dev/null; then
-            echo "ref=$BRANCH" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=main" >> "$GITHUB_OUTPUT"
-          fi
+          for ref in "$BRANCH" "$INTO" main; do
+            if git ls-remote --exit-code --heads https://github.com/court-vision/backend "refs/heads/$ref" > /dev/null; then
+              echo "ref=$ref" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
 
       - name: Checkout the migrations
         uses: actions/checkout@v4
@@ -69,7 +72,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Format
-        run: test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
 
       - name: Vet
         run: go vet ./...
@@ -77,16 +80,28 @@ jobs:
       - name: The service
         run: go test -race -count=1 ./...
 
+      - name: The Go client
+        working-directory: clients/go
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      # After the service's own tests: these run the service too, on the same database
       - name: The Python client
         working-directory: clients/python
         run: |
           pip install -q -r requirements-dev.txt
+          pyright
+          python -m pytest -q
+
+      # After the service's own tests: these run the service too, on the same database
+      - name: What every client does
+        working-directory: clients/cases
+        run: |
           pyright
           python -m pytest -q
 

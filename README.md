@@ -36,7 +36,8 @@ needs a table of its own.
 | `internal/notify` | Telling people, through the notification service |
 | `internal/jobs` | What comes round by the calendar: the morning's email, and the clean-up |
 | `internal/serve` | The calls, and the notice when nothing can be saved |
-| `clients/python` | The Python client |
+| `clients/python`, `clients/go` | The client, in each language |
+| `clients/cases` | What every client does: one list of cases for all of them |
 
 ## What it is asked
 
@@ -99,7 +100,14 @@ database takes no other day.
 
 It keeps a queue in memory and returns at once. The first point starts a thread, which sends a batch when it is full or its
 time is up, holds what isn't taken, and ends when there is nothing left. A failure takes the queue along with it right away.
-It never raises, and never slows what it measures.
+It never raises, and never slows what it measures. Without an address it keeps nothing, so a test or a local run needs no
+setting.
+
+**Every client does the same.** `clients/cases` is one list of cases, played against each of them and against this service
+itself, so a change to what a client does is a case first. Each client has a small program that does what a case tells it to,
+its `player`.
+
+### Python
 
 ```
 metrics-client @ https://github.com/court-vision/moxie/archive/<commit>.tar.gz#subdirectory=clients/python
@@ -118,8 +126,47 @@ with metrics_client.recording() as points:              # in a test
     ...
 ```
 
-Without an address it keeps nothing, so a test or a local run needs no setting. It needs `typestry` too, at a commit that has
-the contract `metrics`: the service pins that one itself, since it may read other contracts from it.
+It needs `typestry` too, at a commit that has the contract `metrics`: the service pins that one itself, since it may read
+other contracts from it.
+
+### Go
+
+```bash
+go get github.com/court-vision/moxie/clients/go@<commit>
+```
+
+```go
+import "github.com/court-vision/moxie/clients/go/metrics"
+
+var pushes = metrics.New(metrics.Spec{Name: "wire.push", About: "A change sent to the open tabs", Subject: "topic", Unit: "ms"})
+
+metrics.Start(metrics.Settings{Service: "live-wire", URL: cfg.MetricsURL, Token: cfg.MetricsToken, Log: log})
+defer metrics.Stop(5 * time.Second)
+
+pushes.OK(metrics.On("sheet"), metrics.Took(age))
+points, stop := metrics.Recording()                     // in a test
+```
+
+A declaration that this service wouldn't take panics as the program starts. Nothing else does.
+
+### What every request takes
+
+`api.request` is the same metric in every service, so that they can be put side by side. A client times a server's requests
+by itself: `metrics.Requests(mux)` around a Go server's `http.ServeMux`.
+
+- Its subject is the method and the route's pattern (`GET /v1/players/{player_id}`), its value the time in ms until the last byte
+  of the answer, and its label `status`. `at` is when the request came in.
+- Under 400 is `ok`, 400 to 499 is `refused`, and 500 and over is `failed`, as is something that breaks before or halfway through
+  the answer. A caller who left before there was an answer is a 499.
+- An event stream is timed until its first byte: how long it stays open says nothing of how fast it was.
+- Left out: `/health`, `/ping` and `/`, `OPTIONS` and `HEAD`, and a path that no route is for.
+
+### Counting something once
+
+`once` (`metrics.Once` in Go) makes a point's id of its metric, its outcome and a text, so however often it is sent, it is kept
+once: a person who opens the app nine times is one person that day, and nobody can read back who. The day is part of what is
+kept once, by the point's time in UTC, so the same text on two days is two points. The id is the version 5 UUID of
+`<metric> <outcome> <text>` in the namespace `6f0c3b0e-3d0b-5c0a-9a52-6d0d1b7b5a11`, whichever client sends it.
 
 ## Running it
 
@@ -138,8 +185,10 @@ createdb metrics_test
 scripts/test-database.sh ../backend postgresql://localhost/metrics_test      # the tables, from the backend's migration
 export TEST_ADMIN_URL=postgresql://localhost/metrics_test TEST_DATABASE_URL=postgresql://metrics_writer:x@localhost/metrics_test
 
-gofmt -l cmd internal && go vet ./... && go test ./...
-cd clients/python && pip install -r requirements-dev.txt && pyright && python -m pytest
+gofmt -l . && go vet ./... && go test ./...
+(cd clients/python && pip install -r requirements-dev.txt && pyright && python -m pytest)
+(cd clients/go && go vet ./... && go test -race ./...)
+(cd clients/cases && pyright && python -m pytest)                           # every client, needs Go and the database
 ```
 
 A merge to `main` deploys it. This repo is public: no secret in it, and nothing about a real user.
