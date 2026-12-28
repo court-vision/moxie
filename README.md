@@ -36,7 +36,7 @@ needs a table of its own.
 | `internal/notify` | Telling people, through the notification service |
 | `internal/jobs` | What comes round by the calendar: the morning's email, and the clean-up |
 | `internal/serve` | The calls, and the notice when nothing can be saved |
-| `clients/python`, `clients/go` | The client, in each language |
+| `clients/python`, `clients/go`, `clients/rust` | The client, in each language |
 | `clients/cases` | What every client does: one list of cases for all of them |
 
 ## What it is asked
@@ -149,10 +149,37 @@ points, stop := metrics.Recording()                     // in a test
 
 A declaration that this service wouldn't take panics as the program starts. Nothing else does.
 
+### Rust
+
+```toml
+metrics_client = { git = "https://github.com/court-vision/moxie", rev = "<commit>", features = ["axum"] }
+```
+
+```rust
+use metrics_client::{InARow, Level, Metric, Settings, on};
+
+static BUILDS: Metric = Metric::new("engine.build", "The prices built again").subject("basis").unit("ms").alerts(&[
+    InARow::new(3, Level::Warning, "The prices aren't rebuilt", "Look at the features server's logs."),
+]);
+
+metrics_client::start(Settings { service: "features", url, token, measures: &[&BUILDS] });
+metrics_client::stop(Duration::from_secs(5));
+
+BUILDS.ok(on("rerun").took(began.elapsed()));
+let heard = metrics_client::recording();                // in a test
+```
+
+A declaration that this service wouldn't take doesn't compile. `start` is told of each one, since nothing else in Rust knows
+of a `static` before it is used. The feature `axum` is what times an axum server's requests. `src/messages.rs` is written by
+`generate-messages.sh` from this service's own contract, so a change to the contract needs it run again, which CI says.
+
+It speaks plain HTTP: this service is on a private network.
+
 ### What every request takes
 
 `api.request` is the same metric in every service, so that they can be put side by side. A client times a server's requests
-by itself: `metrics.Requests(mux)` around a Go server's `http.ServeMux`.
+by itself: `metrics.Requests(mux)` around a Go server's `http.ServeMux`, and `metrics_client::requests(router)` around an axum
+`Router`.
 
 - Its subject is the method and the route's pattern (`GET /v1/players/{player_id}`), its value the time in ms until the last byte
   of the answer, and its label `status`. `at` is when the request came in.
@@ -163,10 +190,10 @@ by itself: `metrics.Requests(mux)` around a Go server's `http.ServeMux`.
 
 ### Counting something once
 
-`once` (`metrics.Once` in Go) makes a point's id of its metric, its outcome and a text, so however often it is sent, it is kept
-once: a person who opens the app nine times is one person that day, and nobody can read back who. The day is part of what is
-kept once, by the point's time in UTC, so the same text on two days is two points. The id is the version 5 UUID of
-`<metric> <outcome> <text>` in the namespace `6f0c3b0e-3d0b-5c0a-9a52-6d0d1b7b5a11`, whichever client sends it.
+`once` (`metrics.Once` in Go, `.once` in Rust) makes a point's id of its metric, its outcome and a text, so however often it
+is sent, it is kept once: a person who opens the app nine times is one person that day, and nobody can read back who. The day
+is part of what is kept once, by the point's time in UTC, so the same text on two days is two points. The id is the version 5
+UUID of `<metric> <outcome> <text>` in the namespace `6f0c3b0e-3d0b-5c0a-9a52-6d0d1b7b5a11`, whichever client sends it.
 
 ## Running it
 
@@ -188,7 +215,8 @@ export TEST_ADMIN_URL=postgresql://localhost/metrics_test TEST_DATABASE_URL=post
 gofmt -l . && go vet ./... && go test ./...
 (cd clients/python && pip install -r requirements-dev.txt && pyright && python -m pytest)
 (cd clients/go && go vet ./... && go test -race ./...)
-(cd clients/cases && pyright && python -m pytest)                           # every client, needs Go and the database
+(cd clients/rust && cargo clippy --all-targets --all-features && cargo test --all-features)
+(cd clients/cases && pyright && python -m pytest)                           # every client, needs Go, Rust and the database
 ```
 
 A merge to `main` deploys it. This repo is public: no secret in it, and nothing about a real user.

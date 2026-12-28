@@ -95,6 +95,11 @@ jobs:
           pyright
           python -m pytest -q
 
+      # For the Rust client's player
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/rust
+
       # After the service's own tests: these run the service too, on the same database
       - name: What every client does
         working-directory: clients/cases
@@ -104,6 +109,41 @@ jobs:
 
       - name: The image builds
         run: docker build -q -t moxie .
+
+  # A job of its own, so nobody waits for the one after the other
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clients/rust
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/rust
+
+      - name: Its messages are the service's
+        run: ./generate-messages.sh && git diff --exit-code -- src/messages.rs
+
+      - name: Format
+        run: cargo fmt --check
+
+      # With what times a server's requests, and without
+      - name: Lints
+        run: |
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: The Rust client
+        run: cargo test --locked --all-features
 
   # What the other services may send, for the type registry, and what of the notifier's messages is used here.
   contract:

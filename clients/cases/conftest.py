@@ -6,7 +6,7 @@ import pytest
 
 from clients import Player, Proxy, built
 
-EVERY = ("python", "go")
+EVERY = ("python", "go", "rust")
 NOT_YET = {"python": {"once", "serve"}}     # what a client can't do so far, by the `needs` mark of the cases about it
 
 

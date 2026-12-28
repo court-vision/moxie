@@ -130,8 +130,10 @@ def built(language: str, into: Path) -> Optional[list[str]]:
     """The command that runs a client's player, or None where what it is built with isn't there."""
     if language == "python":
         return [sys.executable, str(CLIENTS / "python/tests/player.py")]
-    tool = {"go": "go"}[language]
-    if not shutil.which(tool):
+    if not shutil.which({"go": "go", "rust": "cargo"}[language]):
         return None
-    subprocess.run(["go", "build", "-race", "-o", into / "player", "./player"], cwd=CLIENTS / "go", check=True)
-    return [str(into / "player")]
+    if language == "go":
+        subprocess.run(["go", "build", "-race", "-o", into / "player", "./player"], cwd=CLIENTS / "go", check=True)
+        return [str(into / "player")]
+    subprocess.run(["cargo", "build", "-q", "--locked", "--all-features", "--example", "player"], cwd=CLIENTS / "rust", check=True)
+    return [str(CLIENTS / "rust/target/debug/examples/player")]
