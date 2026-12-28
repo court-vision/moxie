@@ -19,6 +19,9 @@ static CPU: Metric =
 /// How many seconds a look counts for: there is one in each five minutes of the clock.
 const EVERY: u64 = 300;
 
+/// The least time that says how busy the processor is. Two looks may be seconds apart, around a boundary of five minutes.
+const SHORTEST: Duration = Duration::from_secs(60);
+
 static OWN: Mutex<Container> = Mutex::new(Container { pretends: None, slot: None, took: None });
 
 struct Container {
@@ -52,10 +55,13 @@ pub fn hardware() {
         MEMORY.ok(measured().value(memory as f64 / 1e6));
     }
     let Some(used) = line(&about, "usage_usec").map(Duration::from_micros) else { return };
-    if let Some((at, before)) = own.took.replace((now, used))
-        && let (Ok(passed), Some(took)) = (now.duration_since(at), used.checked_sub(before))
-        && !passed.is_zero()
-    {
+    let Some((at, before)) = own.took else {
+        own.took = Some((now, used));
+        return;
+    };
+    let Some(passed) = now.duration_since(at).ok().filter(|passed| *passed >= SHORTEST) else { return };
+    own.took = Some((now, used));
+    if let Some(took) = used.checked_sub(before) {
         CPU.ok(measured().value(100.0 * took.as_secs_f64() / passed.as_secs_f64()));
     }
 }

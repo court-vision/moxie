@@ -23,6 +23,7 @@ from metrics_client.metrics import Metric, metric
 log = logging.getLogger("metrics_client")
 
 EVERY = 300     # seconds that a look counts for: there is one in each five minutes of the clock
+SHORTEST = 60   # seconds that say how busy the processor is: two looks may be closer, around a boundary of five minutes
 
 
 # A service whose container can't be read doesn't say that it measures these
@@ -66,12 +67,13 @@ class Container:
             self._slot, before = slot, self._took
             if (about := self._read("sys/fs/cgroup/cpu.stat")) is None:
                 return      # not Linux, or files kept another way: what there is may be about the machine it shares
-            if (usec := _line(about, "usage_usec")) is not None:
+            passed = (now - before.at).total_seconds() if before else SHORTEST
+            if (usec := _line(about, "usage_usec")) is not None and passed >= SHORTEST:
                 self._took = Took(now, usec)
         once = f"{os.environ.get('RAILWAY_REPLICA_ID') or socket.gethostname()} {slot}"    # however many processes say so
         if (taken := self._memory()) is not None:
             _memory().ok(value=taken / 1e6, at=now, once=once)
-        if usec is not None and before and usec >= before.usec and (passed := (now - before.at).total_seconds()) > 0:
+        if usec is not None and before and usec >= before.usec and passed >= SHORTEST:
             _cpu().ok(value=100 * ((usec - before.usec) / 1e6) / passed, at=now, once=once)
 
     def _memory(self) -> Optional[int]:

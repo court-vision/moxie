@@ -19,6 +19,9 @@ import (
 // Every is how long a look counts for: there is one in each five minutes of the clock.
 const Every = 5 * time.Minute
 
+// shortest is the least time that says how busy the processor is. Two looks may be seconds apart, around a boundary of five minutes.
+const shortest = time.Minute
+
 // Measure is what a reading is told as. The two are the same in every language's client.
 type Measure struct{ Name, About, Unit string }
 
@@ -115,8 +118,8 @@ func (m *Meter) busy(used time.Duration, now time.Time) *float64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	before, since := m.used, m.at
-	if !now.After(since) {
-		return nil // a later look was faster than this one
+	if !since.IsZero() && now.Sub(since) < shortest {
+		return nil // the next look goes by the one before this. Less than nothing has passed when a later look was faster
 	}
 	m.used, m.at = used, now
 	if since.IsZero() || used < before { // it started again

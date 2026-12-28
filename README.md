@@ -208,7 +208,7 @@ Linux keeps about the container it runs in, so nobody needs a key to the host fo
 - `service.memory` is in MB, a million bytes each, with the files that are kept in memory, as Railway bills it. Where the
   container is a small machine of its own, it is what that whole machine has in use.
 - `service.cpu` is in percent of one core, since the look before: 200 is two cores that were busy all the time. The first look
-  after a start has none.
+  after a start has none, nor has one that comes within a minute of the last: the next goes by the one before it.
 - A container counts once, however many processes in it have a client.
 - Where Linux keeps no such files, as on a Mac, nothing is measured and nothing is said of it.
 

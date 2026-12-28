@@ -91,6 +91,15 @@ def test_nothing_that_can_be_told(player: Player, proxy: Proxy, container: Conta
     assert not {MEMORY, CPU} & said(proxy).keys()
 
 
+def test_two_looks_seconds_apart(player: Player, proxy: Proxy, container: Container):
+    """They are in different five minutes, and tell little of how busy it is: the next look goes by the first."""
+    player.start(proxy.url)
+    for time, cpu_ms in (("12:04:58", 60_000), ("12:05:00", 63_000), ("12:10:58", 78_000)):
+        container.at(f"2026-12-28T{time}Z", cpu_ms=cpu_ms)
+        player("hardware")
+    assert seen(player, proxy) == [(MEMORY, 436.207616)] * 3 + [(CPU, pytest.approx(5))]
+
+
 def test_it_started_again(player: Player, proxy: Proxy, container: Container):
     player.start(proxy.url)
     for time, cpu_ms in (("12:00", 60_000), ("12:05", 100), ("12:10", 3_100)):

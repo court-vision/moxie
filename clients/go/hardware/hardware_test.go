@@ -23,7 +23,7 @@ func TestALateLookDoesntUndoALaterOne(t *testing.T) {
 		t.Error("the later five minutes were looked at")
 	}
 	used = "usage_usec 4000000\n"
-	if next := m.Look(files, after.Add(5*time.Minute)); next.CPU == nil || *next.CPU != 1 {
+	if next := m.Look(files, after.Add(Every)); next.CPU == nil || *next.CPU != 1 {
 		t.Errorf("3 seconds in 5 minutes are 1%%: %v", next.CPU)
 	}
 }
