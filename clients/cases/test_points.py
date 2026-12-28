@@ -78,10 +78,10 @@ def test_a_label_is_the_same_text_from_every_client(player: Player, proxy: Proxy
     player("metric", name="test.move", about="A move we sent")
     player.start(proxy.url)
     player("ok", name="test.move", labels={"late": True, "own": False, "tries": 2, "days": 2.0, "share": 0.25,
-                                                "least": 0.00001, "ms": 1000000.0})
+                                                "least": 0.00001, "ms": 1000000.0, "most": 1e23})
     (point,) = points(player, proxy)
     assert point["labels"] == {"late": "true", "own": "false", "tries": "2", "days": "2", "share": "0.25", "least": "0.00001",
-                               "ms": "1000000"}
+                               "ms": "1000000", "most": "1" + "0" * 23}
 
 
 def test_a_check(player: Player, proxy: Proxy):

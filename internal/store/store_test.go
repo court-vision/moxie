@@ -129,6 +129,30 @@ func TestADayOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestWhatCountsOnceADayHasTheSameIDTheNextDay(t *testing.T) {
+	s, db := open(t)
+	value := 1.0
+	today := point("person.seen", "", contract.OK, now())
+	today.Value = &value
+	before := today
+	before.At = today.At.Add(-24 * time.Hour)
+	if took := s.mustTake(t, before); took.Saved != 1 {
+		t.Errorf("the day before: %+v", took)
+	}
+	if took := s.mustTake(t, before, today); took.Saved != 1 || took.Known != 1 {
+		t.Errorf("that one again, and today's: %+v", took)
+	}
+	later, much := today, today
+	later.ID = uuid.New()
+	much.ID, much.At = later.ID, before.At
+	if took := s.mustTake(t, later, much); took.Saved != 2 {
+		t.Errorf("two days at once: %+v", took)
+	}
+	if days := one[string](t, db, `SELECT string_agg(points::text, ' ') FROM ops.metric_days`); days != "2 2" {
+		t.Errorf("the days have %s points", days)
+	}
+}
+
 func TestWhatPostgresCantKeepIsKeptWithoutIt(t *testing.T) {
 	s, db := open(t)
 	bad := point("m", "a\x00b", contract.Failed, now())

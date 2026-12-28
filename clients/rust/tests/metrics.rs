@@ -6,7 +6,7 @@ use metrics_client::{Check, InARow, Level, Metric, Outcome, more, on, recording}
 
 static MOVES: Metric = Metric::new("test.move", "A move").subject("source").unit("ms").alerts(&[
     InARow::new(9, Level::Critical, "It fails", "Look.").only_for(&["pickup"]),
-    InARow::new(2, Level::Warning, "It fails", "Look."),
+    InARow::new(2, Level::Warning, "It fails", "Look.").across(""), // across nothing
 ]);
 static BOARD: Check = Check::new("test.board", "A board has enough prices", Level::Warning, "Look.").subject("board");
 

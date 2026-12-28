@@ -1,6 +1,7 @@
 """What a service writes in its code, and the points that come of it."""
 
 from datetime import datetime, timezone
+from enum import Enum
 from typing import Any
 
 import pytest
@@ -77,6 +78,14 @@ def test_a_check_of_something_that_is_neither():
     with recording() as points:
         assert PRICES(Broken(), board="points", saw=3) is False
     assert [(p["outcome"], p.get("why"), p.get("value")) for p in points] == [("failed", "it can't be told: RuntimeError", 3.0)]
+
+
+def test_a_number_with_words_of_its_own_keeps_them():
+    class Share(float, Enum):
+        HALF = 0.5
+    with recording() as points:
+        MOVES.ok(share=Share.HALF)
+    assert [p.get("labels") for p in points] == [{"share": "Share.HALF"}]
 
 
 def test_a_name_that_isnt_one_or_that_is_taken():

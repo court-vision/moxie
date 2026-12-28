@@ -123,6 +123,7 @@ impl HttpBody for Answer {
         let frame = Pin::new(&mut self.body).poll_frame(cx);
         let status = match &frame {
             Poll::Ready(Some(Err(_))) => Some(500),
+            Poll::Ready(Some(Ok(frame))) if frame.data_ref().is_some_and(Bytes::is_empty) => None, // not a byte yet
             Poll::Ready(_) => self.starts,
             Poll::Pending => None,
         };

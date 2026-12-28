@@ -135,5 +135,6 @@ def built(language: str, into: Path) -> Optional[list[str]]:
     if language == "go":
         subprocess.run(["go", "build", "-race", "-o", into / "player", "./player"], cwd=CLIENTS / "go", check=True)
         return [str(into / "player")]
-    subprocess.run(["cargo", "build", "-q", "--locked", "--all-features", "--example", "player"], cwd=CLIENTS / "rust", check=True)
+    subprocess.run(["cargo", "build", "-q", "--locked", "--all-features", "--example", "player", "--target-dir", "target"],
+                   cwd=CLIENTS / "rust", check=True)
     return [str(CLIENTS / "rust/target/debug/examples/player")]

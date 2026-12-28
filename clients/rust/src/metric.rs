@@ -128,7 +128,7 @@ impl InARow {
     /// The failures have to come from so many different ones of this label, whatever their subject.
     pub const fn across(mut self, label: &'static str) -> InARow {
         assert!(characters(label) <= 64, "a label's name is 64 characters at most");
-        self.across = Some(label);
+        self.across = if label.is_empty() { None } else { Some(label) };
         self
     }
 

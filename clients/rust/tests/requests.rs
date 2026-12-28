@@ -72,8 +72,11 @@ async fn an_event_stream_is_timed_until_its_first_byte() {
     type Event = Result<&'static str, io::Error>;
     fn events(first: Event) -> impl axum::response::IntoResponse {
         let wait = tokio_stream::once(()).then(|_| tokio::time::sleep(Duration::from_millis(30)));
+        let nothing = tokio_stream::once(Ok(""));
         let rest = tokio_stream::iter([Ok("data: 2\n\n"), Err(io::Error::other("it broke later"))]);
-        let all = wait.map(|_| None).chain(tokio_stream::iter([Some(first)])).filter_map(|event| event).chain(rest);
+        let all = nothing
+            .chain(wait.map(|_| None).chain(tokio_stream::iter([Some(first)])).filter_map(|event| event))
+            .chain(rest);
         ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(all))
     }
     let app = requests(
@@ -83,7 +86,7 @@ async fn an_event_stream_is_timed_until_its_first_byte() {
     );
     let heard = recording();
     let mut answer = app.clone().oneshot(ask("/events")).await.unwrap().into_body().into_data_stream();
-    assert!(heard.points().is_empty());
+    assert!(answer.next().await.unwrap().unwrap().is_empty() && heard.points().is_empty());
     assert!(answer.next().await.unwrap().is_ok());
     assert_eq!(said(&heard.points()), [(Outcome::Ok, "GET /events".into(), "200".into())]);
     assert!(heard.points()[0].value.unwrap() >= 30.0);
