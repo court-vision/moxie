@@ -339,9 +339,17 @@ fn written(at: SystemTime) -> Option<String> {
     (at.format("%Y").to_string().len() == 4).then(|| at.to_rfc3339_opts(SecondsFormat::Micros, true))
 }
 
-/// A number to six digits.
-fn short(value: f64) -> f64 {
-    format!("{value:.5e}").parse().unwrap_or(value)
+/// A number to six digits, as `%g` has it in the other clients: `1.23457e+06` from a million on, `1.2e-05` under 0.0001.
+fn short(value: f64) -> String {
+    let rounded = format!("{value:.5e}");
+    let Some((digits, power)) = rounded.split_once('e').and_then(|(d, p)| Some((d, p.parse::<i32>().ok()?))) else {
+        return value.to_string(); // it isn't a finite number
+    };
+    if (-4..6).contains(&power) {
+        return rounded.parse::<f64>().unwrap_or(value).to_string();
+    }
+    let digits = digits.trim_end_matches('0').trim_end_matches('.');
+    format!("{digits}e{}{:02}", if power < 0 { '-' } else { '+' }, power.abs())
 }
 
 /// Keeps the start of a text that is too long.

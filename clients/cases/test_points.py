@@ -77,9 +77,11 @@ def test_a_point(player: Player, proxy: Proxy):
 def test_a_label_is_the_same_text_from_every_client(player: Player, proxy: Proxy):
     player("metric", name="test.move", about="A move we sent")
     player.start(proxy.url)
-    player("ok", name="test.move", labels={"late": True, "own": False, "tries": 2, "days": 2.0, "share": 0.25, "ms": 1000000.0})
+    player("ok", name="test.move", labels={"late": True, "own": False, "tries": 2, "days": 2.0, "share": 0.25,
+                                                "least": 0.00001, "ms": 1000000.0})
     (point,) = points(player, proxy)
-    assert point["labels"] == {"late": "true", "own": "false", "tries": "2", "days": "2", "share": "0.25", "ms": "1000000"}
+    assert point["labels"] == {"late": "true", "own": "false", "tries": "2", "days": "2", "share": "0.25", "least": "0.00001",
+                               "ms": "1000000"}
 
 
 def test_a_check(player: Player, proxy: Proxy):
@@ -93,3 +95,13 @@ def test_a_check(player: Player, proxy: Proxy):
     assert [(p["outcome"], p.get("value"), p.get("why")) for p in points(player, proxy)] == [
         ("ok", 300, None), ("failed", 12, "saw 12"), ("failed", 1234.5, "saw 1234.5"), ("failed", None, "it isn't so"),
         ("failed", 12, "no board at all")]
+
+
+def test_what_a_check_saw_is_the_same_text_from_every_client(player: Player, proxy: Proxy):
+    player("check", name="test.board", about="A board has enough prices", level="warning", advice="Look.")
+    player.start(proxy.url)
+    saw = {0: "0", -3: "-3", 0.1234567: "0.123457", 0.0001: "0.0001", 0.0000123: "1.23e-05", 999999: "999999", 1000000: "1e+06",
+           1234567: "1.23457e+06", 999999.7: "1e+06", 1.5e100: "1.5e+100"}
+    for value in saw:
+        player("is", name="test.board", so=False, value=value)
+    assert [p.get("why") for p in points(player, proxy)] == [f"saw {text}" for text in saw.values()]

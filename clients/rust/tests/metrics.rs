@@ -36,7 +36,7 @@ fn a_check_hands_back_what_it_was_told() {
     assert!(!BOARD.is(false, on("points").value(1234567.0)));
     let points = heard.points();
     assert_eq!((points[0].outcome, points[0].why.as_deref()), (Outcome::Ok, None));
-    assert_eq!((points[1].outcome, points[1].why.as_deref()), (Outcome::Failed, Some("saw 1234570")));
+    assert_eq!((points[1].outcome, points[1].why.as_deref()), (Outcome::Failed, Some("saw 1.23457e+06")));
 }
 
 #[test]

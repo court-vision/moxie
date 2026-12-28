@@ -10,6 +10,7 @@ import re
 import uuid
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Optional
 
 from typestry import metrics
@@ -160,8 +161,8 @@ def _text(label: Any) -> str:
     """A label as every language's client writes it: `true` and `2`, where Python has `True` and `2.0`."""
     if isinstance(label, bool):
         return "true" if label else "false"
-    if isinstance(label, float) and label.is_integer():
-        return str(int(label))
+    if isinstance(label, float) and math.isfinite(label):
+        return str(int(label)) if label.is_integer() else f"{Decimal(str(label)):f}"
     return str(label)
 
 
