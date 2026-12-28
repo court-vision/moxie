@@ -75,6 +75,8 @@ The types come from [typestry](https://github.com/court-vision/typestry), as its
 ## Alerts
 
 - A rule is looked at right after a point is saved, in the same transaction. Nothing wakes up to look, but for silence.
+- Only a push makes a point. What a rule finds is an alert and nothing else: a silence is never a point or a metric that this
+  service made up, and gofer's calendar says when to look for one.
 - There is one open alert for each problem, in the database, so a deploy tells nothing twice. More of the same adds to its
   count.
 - A critical one is sent at once, and so is the word that it recovered. If the notification service doesn't answer, this
