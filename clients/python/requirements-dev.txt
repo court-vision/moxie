@@ -3,3 +3,6 @@ typestry @ https://github.com/court-vision/typestry/archive/72bc4db5d463c720dfc2
 -e .
 pytest==9.2.0
 pyright==1.1.414
+fastapi==0.141.1
+httpx==0.28.1
+uvicorn==0.58.0
