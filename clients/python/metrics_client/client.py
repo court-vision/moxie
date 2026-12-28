@@ -121,6 +121,9 @@ class Client:
                 self._changed.notify_all()
                 self._wake()
 
+    def sends(self) -> bool:
+        return self._post is not None
+
     def add(self, point: metrics.Point) -> None:
         with self._changed:
             if self._post is None:
@@ -328,6 +331,11 @@ def flush(timeout: float = 5.0) -> bool:
 
 def know(metric: metrics.Metric) -> None:
     _client.know(metric)
+
+
+def sends() -> bool:
+    """Whether what is measured now goes anywhere."""
+    return _client.sends()
 
 
 def add(point: metrics.Point) -> None:

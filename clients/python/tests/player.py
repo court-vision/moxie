@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import AsyncIterator
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -16,7 +17,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
 
 import metrics_client
-from metrics_client import client
+from metrics_client import client, container
 
 
 def _spec(o: dict[str, Any]) -> dict[str, Any]:
@@ -108,6 +109,11 @@ def play(o: dict[str, Any]) -> dict[str, Any]:
             getattr(_made[o["name"]], o["do"])(o["why"], value=o.get("value"), **_more(o))
         case "is":
             return {"so": _made[o["name"]](o["so"], saw=o.get("value"), why=o.get("why"), **_more(o))}
+        case "container":
+            at = datetime.fromisoformat(o["at"])
+            container._own.root, container._own.now = Path(o["root"]), lambda: at
+        case "hardware":
+            metrics_client.hardware()
         case "serve":
             return {"port": _serve()}
         case other:

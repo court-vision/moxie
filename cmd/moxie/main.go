@@ -17,8 +17,10 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/court-vision/moxie/clients/go/hardware"
 	"github.com/court-vision/moxie/internal/jobs"
 	"github.com/court-vision/moxie/internal/notify"
+	"github.com/court-vision/moxie/internal/own"
 	"github.com/court-vision/moxie/internal/serve"
 	"github.com/court-vision/moxie/internal/store"
 )
@@ -116,9 +118,11 @@ func run(cfg config) error {
 		log.Warn().Msg("alerts are kept and sent to nobody: NOTIFIER_URL or ALERT_USER_IDS is not set")
 	}
 	teller := &notify.Teller{Alerts: db, Sender: sender, Owners: cfg.owners, Page: cfg.page, Log: log, Waits: notify.DefaultWaits}
+	measured := &own.Hardware{Store: db, Files: hardware.Under("/"), Log: log, Now: time.Now}
 	server := &serve.Server{
 		Store: db, Token: cfg.token, Log: log,
 		Changed: func() { teller.Wake(stopped) },
+		Look:    measured.Look,
 		Jobs:    jobs.Jobs{Store: db, Sender: sender, Owners: cfg.owners, Page: cfg.page, Log: log, Now: time.Now},
 		Outage:  &serve.Outage{Sender: sender, Owners: cfg.owners, Page: cfg.page, Log: log, After: 45 * time.Second, Now: time.Now},
 	}

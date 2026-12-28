@@ -122,7 +122,7 @@ def test_an_alert_reaches_a_phone_once(proxy: Proxy, phone: Phone, player: Playe
     move("failed", 25, "no reason")         # the proxy isn't there yet, and nothing notices
     time.sleep(0.3)
     proxy.start()
-    until(lambda: sql("SELECT count(*) FROM ops.metric_points") == "1", "the first point")
+    until(lambda: sql("SELECT count(*) FROM ops.metric_points WHERE service = 'backend'") == "1", "the first point")
     assert sql("SELECT rules->0->>'title' FROM ops.metrics WHERE name = 'espn.move'") == "Moves fail"
     assert phone.asked == 0
 
@@ -136,7 +136,7 @@ def test_an_alert_reaches_a_phone_once(proxy: Proxy, phone: Phone, player: Playe
     until(lambda: phone.got, "the alert from the next build")
     until(lambda: sql("SELECT failures FROM ops.alerts") == "3", "the third failure")
     move("failed", 25, "nor now")
-    until(lambda: sql("SELECT count(*) FROM ops.metric_points") == "4", "the fourth")
+    until(lambda: sql("SELECT count(*) FROM ops.metric_points WHERE service = 'backend'") == "4", "the fourth")
 
     move("ok", 25)
     move("refused", 25, "roster is full")
@@ -146,7 +146,7 @@ def test_an_alert_reaches_a_phone_once(proxy: Proxy, phone: Phone, player: Playe
     assert (first["title"], first["by"], first["user_id"]) == ("Moves fail", "push", 1)
     assert "still no reason" in first["body"] and "What to do: Look at one." in first["body"]
     assert second["title"] == "Recovered: Moves fail" and second["tag"] == first["tag"] and second["key"] != first["key"]
-    assert sql("SELECT concat_ws(' ', points, ok, refused, failed) FROM ops.metric_days") == "6 1 1 4"
+    assert sql("SELECT concat_ws(' ', points, ok, refused, failed) FROM ops.metric_days WHERE service = 'backend'") == "6 1 1 4"
 
 
 @pytest.mark.needs("once")
@@ -169,4 +169,14 @@ def test_another_token(proxy: Proxy, players: Callable[[], Player]):
     stranger("start", service="backend", url=proxy.url, token="guess", waits=[0.05])
     stranger("failed", name="m", why="broken")
     assert not stranger("flush", timeout=0.3)["taken"]      # it keeps trying: the token may be about to change
-    assert sql("SELECT count(*) FROM ops.metrics") == "0"
+    assert sql("SELECT count(*) FROM ops.metrics WHERE service = 'backend'") == "0"
+
+
+def test_the_proxy_and_its_database_say_what_they_take(proxy: Proxy):
+    """They have no client. A health check has the proxy look at both, and here every start has asked for one."""
+    if sql("SELECT count(contents) FROM ops.hardware_files() WHERE path = '/sys/fs/cgroup/cpu.stat'") == "0":
+        assert not os.environ.get("CI"), "CI's database runs in a container that has it"
+        pytest.skip("Linux keeps no such file here")
+    proxy.start()
+    assert "postgres MB" in sql("SELECT service || ' ' || unit FROM ops.metrics WHERE name = 'service.memory'")
+    assert float(sql("SELECT value FROM ops.metric_points WHERE service = 'postgres' AND metric = 'service.memory'")) > 1

@@ -54,8 +54,10 @@ type Server struct {
 	Outage *Outage
 	// Changed is called when an alert opened or closed.
 	Changed func()
-	Token   string
-	Log     zerolog.Logger
+	// Look is called with every health check that went well: they come round by themselves, and nothing here does.
+	Look  func(context.Context)
+	Token string
+	Log   zerolog.Logger
 }
 
 type (
@@ -192,6 +194,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"status":"error","database":"unreachable"}`)
 		return
 	}
+	s.Look(ctx)
 	_, _ = io.WriteString(w, `{"status":"ok","database":"ok"}`)
 }
 

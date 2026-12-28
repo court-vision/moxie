@@ -51,6 +51,9 @@ struct Order {
 
     // flush, stop
     timeout: f64,
+
+    // container
+    root: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -151,6 +154,8 @@ impl Player {
                 }
             }
             "is" => return json!({"so": self.checks[&o.name].is(o.so, said(&o).why(&o.why))}),
+            "container" => inside::pretend(o.root.into(), o.at.expect("a time").into()),
+            "hardware" => metrics_client::hardware(),
             "serve" => return json!({"port": serve()}),
             other => return json!({"error": format!("no such thing: {other}")}),
         }

@@ -70,7 +70,7 @@ func (p *phone) keys() string {
 
 func server(f *fake, p *phone) (*Server, *int) {
 	changed := new(int)
-	return &Server{Store: f, Token: "secret", Log: zerolog.Nop(), Changed: func() { *changed++ },
+	return &Server{Store: f, Token: "secret", Log: zerolog.Nop(), Changed: func() { *changed++ }, Look: func(context.Context) {},
 		Outage: &Outage{Sender: p, Owners: []int{11}, Log: zerolog.Nop(), After: 45 * time.Second, Now: time.Now}}, changed
 }
 
@@ -195,14 +195,16 @@ func TestTheJobs(t *testing.T) {
 
 func TestHealth(t *testing.T) {
 	for _, c := range []struct {
-		err  error
-		code int
-	}{{nil, 200}, {errors.New("down"), 503}} {
+		err         error
+		code, looks int
+	}{{nil, 200, 1}, {errors.New("down"), 503, 0}} {
 		s, _ := server(&fake{err: c.err}, &phone{})
+		looks := 0
+		s.Look = func(context.Context) { looks++ }
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
-		if w.Code != c.code {
-			t.Errorf("%v: %d", c.err, w.Code)
+		if w.Code != c.code || looks != c.looks {
+			t.Errorf("%v: %d, and %d looks", c.err, w.Code, looks)
 		}
 	}
 }

@@ -31,10 +31,13 @@ const left = 499
 // whether the service is up: /health, /ping and /. An event stream is timed until it starts, since how long it stays open says
 // nothing of how fast it was.
 //
+// Any request that comes in, a health check too, also has it look at the container now and then, as Hardware does.
+//
 // It has to be handed the mux's own request, so nothing between the two may copy it (Request.WithContext does).
 func Requests(next http.Handler) http.Handler {
 	requests()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Hardware()
 		if r.Method == http.MethodHead || r.Method == http.MethodOptions {
 			next.ServeHTTP(w, r)
 			return

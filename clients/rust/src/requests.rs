@@ -12,6 +12,7 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use http_body::{Frame, SizeHint};
 
+use crate::container::hardware;
 use crate::messages::Level;
 use crate::metric::{InARow, Metric, on};
 
@@ -35,12 +36,15 @@ const LEFT: u16 = 499;
 /// for, HEAD and OPTIONS, and what only asks whether the service is up: /health, /ping and /. With them goes every answer 405,
 /// since axum's to a wrong method can't be told from a handler's own. An event stream is timed until its first byte, since how
 /// long it stays open says nothing of how fast it was.
+///
+/// Any request that comes in, a health check too, also has it look at the container now and then, as [`hardware`] does.
 pub fn requests<S: Clone + Send + Sync + 'static>(routes: Router<S>) -> Router<S> {
     crate::declare(&REQUESTS);
     routes.layer(middleware::from_fn(time))
 }
 
 async fn time(request: Request, next: Next) -> Response {
+    hardware();
     let Some(mut timed) = Timed::of(&request) else {
         return next.run(request).await;
     };

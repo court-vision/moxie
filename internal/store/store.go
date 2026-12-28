@@ -59,6 +59,22 @@ func Open(ctx context.Context, url string) (*Store, error) {
 func (s *Store) Close()                         { s.pool.Close() }
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
+// Files are those that say how much memory and processor the database's container takes, by their path. One that isn't there
+// is left out. The role may read no file of the server, so the backend's migration has a function that reads these.
+func (s *Store) Files(ctx context.Context) (map[string]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT path, contents FROM ops.hardware_files() WHERE contents IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]string{}
+	var path, contents string
+	_, err = pgx.ForEachRow(rows, []any{&path, &contents}, func() error {
+		files[path] = contents
+		return nil
+	})
+	return files, err
+}
+
 // Took is what became of a batch.
 type Took struct {
 	Saved, Known, LeftOut int
