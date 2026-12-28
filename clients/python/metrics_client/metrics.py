@@ -27,7 +27,7 @@ ONCE = uuid.UUID("6f0c3b0e-3d0b-5c0a-9a52-6d0d1b7b5a11")   # the same in every l
 def in_a_row(count: int, *, level: metrics.Level, title: str, do: str, across: Optional[str] = None,
              subjects: Iterable[str] = ()) -> metrics.Rule:
     """An alert once so many have failed one after another. `across` names a label: the failures then have to come from
-    so many different ones of it, whatever their subject. `subjects` says which ones the rule is for: a rule without any is
+    so many different ones of it, whatever their subject. It may be the metric's own word for its subjects too. `subjects` says which ones the rule is for: a rule without any is
     for those that no other rule of the metric names. `do` says what to do about it, and an alert that can't say so is
     noise."""
     rule: metrics.Rule = {"kind": "in_a_row", "count": count, "level": level, "title": title, "do": do}

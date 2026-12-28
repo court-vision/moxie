@@ -130,23 +130,24 @@ func (s *Store) makeDays(ctx context.Context, points []contract.Point) error {
 }
 
 type metric struct {
-	rules []contract.Rule
-	share float64
-	gone  bool // no longer on the service's list
+	subject string // what its subjects are: a job, a route
+	rules   []contract.Rule
+	share   float64
+	gone    bool // no longer on the service's list
 }
 
 func (s *Store) metrics(ctx context.Context, tx pgx.Tx, service string) (map[string]metric, error) {
-	rows, err := tx.Query(ctx, `SELECT name, rules, share, gone_at IS NOT NULL FROM ops.metrics WHERE service = $1`, service)
+	rows, err := tx.Query(ctx, `SELECT name, subject, rules, share, gone_at IS NOT NULL FROM ops.metrics WHERE service = $1`, service)
 	if err != nil {
 		return nil, err
 	}
 	known := map[string]metric{}
-	var name string
+	var name, subject string
 	var raw []byte
 	var share float64
 	var gone bool
-	_, err = pgx.ForEachRow(rows, []any{&name, &raw, &share, &gone}, func() error {
-		m := metric{share: share, gone: gone}
+	_, err = pgx.ForEachRow(rows, []any{&name, &subject, &raw, &share, &gone}, func() error {
+		m := metric{subject: subject, share: share, gone: gone}
 		if err := json.Unmarshal(raw, &m.rules); err != nil {
 			return fmt.Errorf("the rules of %s: %w", name, err)
 		}
@@ -306,7 +307,7 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 				    last_at = greatest(last_at, $3), why = coalesce(nullif($4, ''), why)
 				WHERE key = $1 AND closed_at IS NULL`, key, p.failed, last.at, last.why)
 		case !open && last.failed:
-			run, runErr := s.run(ctx, tx, service, p.metric, p.subject, p.rule)
+			run, runErr := s.run(ctx, tx, service, p.metric, p.subject, p.rule, known[p.metric].subject)
 			if runErr != nil {
 				return false, runErr
 			}
@@ -350,13 +351,14 @@ func (s *Store) last(ctx context.Context, tx pgx.Tx, service, metric, subject st
 // again and again: nothing opens then, so each new failure counts them all.
 const longestRun = 20_000
 
-// run is what has failed since it last went well, by a rule.
-func (s *Store) run(ctx context.Context, tx pgx.Tx, service, metric, subject string, rule contract.Rule) (rules.Run, error) {
+// run is what has failed since it last went well, by a rule. A rule may go across the metric's subjects as across a label, by
+// the word that the metric has for them (`named`).
+func (s *Store) run(ctx context.Context, tx pgx.Tx, service, metric, subject string, rule contract.Rule, named string) (rules.Run, error) {
 	var r rules.Run
 	err := tx.QueryRow(ctx, `
 		SELECT count(*), count(DISTINCT label), coalesce(min(at), now())
 		FROM (
-			SELECT at, coalesce(labels->>$5, '') AS label
+			SELECT at, CASE WHEN $5 = $7 THEN subject ELSE coalesce(labels->>$5, '') END AS label
 			FROM ops.metric_points
 			WHERE service = $1 AND metric = $2 AND ($4 OR subject = $3) AND outcome = 'failed'
 			  AND at > coalesce((
@@ -364,7 +366,7 @@ func (s *Store) run(ctx context.Context, tx pgx.Tx, service, metric, subject str
 				WHERE service = $1 AND metric = $2 AND ($4 OR subject = $3) AND outcome = 'ok'), '-infinity')
 			ORDER BY at DESC
 			LIMIT $6
-		) AS failed`, service, metric, subject, rule.Across != "", rule.Across, longestRun).Scan(&r.Failures, &r.Labels, &r.Since)
+		) AS failed`, service, metric, subject, rule.Across != "", rule.Across, longestRun, named).Scan(&r.Failures, &r.Labels, &r.Since)
 	return r, err
 }
 

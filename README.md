@@ -80,9 +80,11 @@ The types come from [typestry](https://github.com/court-vision/typestry), as its
   that came back within a day of closing sends none by itself. Once told, a warning is on the page until it closes.
 - When nothing can be saved for 45 seconds, the owners hear that too. It is the one alert that is kept in memory.
 
-There is one kind of rule so far, so many failures in a row, for one subject or across different values of a label. A rule may
-name the subjects it is for, and one that names none is for the rest: a job that runs every five seconds takes more failures
-than one that runs at night. Another kind of rule comes with the first metric that needs it.
+There is one kind of rule so far, so many failures in a row, for one subject or across different values of a label. It may go
+across the subjects themselves, by the word that the metric has for them: three different questions that got no answer say more
+than one that got none three times. A rule may name the subjects it is for, and one that names none is for the rest: a job that
+runs every five seconds takes more failures than one that runs at night. Another kind of rule comes with the first metric that
+needs it.
 
 A rule counts the points that are kept, so it looks back 30 days at most. For something that comes round once a week, ask for
 no more than four in a row.
