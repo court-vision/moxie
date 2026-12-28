@@ -1,0 +1,7 @@
+[tool.pytest.ini_options]
+testpaths = ["."]
+
+[tool.pyright]
+include = ["."]
+typeCheckingMode = "strict"
+reportPrivateUsage = false
