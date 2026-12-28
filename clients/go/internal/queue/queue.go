@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand/v2"
 	"net/http"
 	"reflect"
 	"slices"
@@ -160,11 +159,13 @@ func (q *Queue) Add(point *metrics.Point) {
 		return
 	}
 	if share, asked := q.pace.Shares[point.Metric]; asked && share < 1 && point.Outcome == metrics.OutcomeOk {
-		if share <= 0 || rand.Float64() >= share {
+		// By the id, so that what is said again is sent again or left out again, and stands for as many
+		sent, more := chances(point.ID)
+		if share <= 0 || sent >= share {
 			return
 		}
 		standsFor := int(1 / share)
-		if rand.Float64() < 1/share-float64(standsFor) {
+		if more < 1/share-float64(standsFor) {
 			standsFor++
 		}
 		point.StandsFor = &standsFor
@@ -180,6 +181,19 @@ func (q *Queue) Add(point *metrics.Point) {
 		q.tell()
 	}
 	q.wake()
+}
+
+// chances are two numbers from 0 to 1 that an id comes to: its first six bytes and its last six, which are by chance in any id.
+func chances(id string) (first, last float64) {
+	of := uuid.MustParse(id)
+	part := func(bytes []byte) float64 {
+		var n uint64
+		for _, b := range bytes {
+			n = n<<8 | uint64(b)
+		}
+		return float64(n) / (1 << 48)
+	}
+	return part(of[:6]), part(of[10:])
 }
 
 // letGo makes room: the oldest that isn't a failure goes, and is counted.
@@ -292,8 +306,8 @@ func (q *Queue) say() bool {
 }
 
 func (q *Queue) send() bool {
-	q.urgent = false
 	batch := slices.Clone(q.points[:min(len(q.points), q.pace.Full)])
+	q.urgent = slices.ContainsFunc(q.points[len(batch):], func(p *metrics.Point) bool { return p.Outcome == metrics.OutcomeFailed })
 	if len(batch) == 0 {
 		return true
 	}

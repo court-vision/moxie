@@ -1,8 +1,10 @@
 package metrics_test
 
 import (
+	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -42,6 +44,20 @@ func TestTheWriterCanDoWhatItCould(t *testing.T) {
 	})
 	if len(points) != 1 || *points[0].Subject != "GET /v1/live/{game}" || points[0].Labels["status"] != "200" {
 		t.Errorf("%+v", points)
+	}
+}
+
+// gone is the writer of a connection that has closed.
+type gone struct{ http.ResponseWriter }
+
+func (gone) FlushError() error { return net.ErrClosed }
+
+func TestAFlushThatFailsSaysSo(t *testing.T) {
+	var err error
+	handler := metrics.Requests(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { err = http.NewResponseController(w).Flush() }))
+	handler.ServeHTTP(gone{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/v1/live", nil))
+	if !errors.Is(err, net.ErrClosed) {
+		t.Errorf("%v", err)
 	}
 }
 

@@ -2,6 +2,7 @@
 
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -41,6 +42,18 @@ def test_a_success_waits_for_a_batch_and_a_failure_takes_it_along(player: Player
     player("failed", name="m", why="broken")
     until(lambda: proxy.batches, "the failure")
     assert [[p["outcome"] for p in batch] for batch in proxy.batches] == [["ok", "refused", "failed"]]
+
+
+def test_a_failure_behind_a_full_batch_waits_for_nothing_either(player: Player, proxies: Callable[..., Proxy]):
+    proxy = proxies(full=2)
+    started(player, proxy, "m")
+    proxy.always = 503
+    player("ok", name="m", times=2)
+    until(lambda: proxy.tries, "a try")
+    player("failed", name="m", why="broken")
+    proxy.always = None
+    until(lambda: len(proxy.batches) == 2, "the failure")
+    assert [[p["outcome"] for p in batch] for batch in proxy.batches] == [["ok", "ok"], ["failed"]]
 
 
 def test_a_batch_goes_when_the_time_is_up_or_it_is_full(player: Player, proxies: Callable[..., Proxy]):
@@ -175,7 +188,22 @@ def test_what_is_said_once(player: Player, proxy: Proxy):
     for day in ("2026-12-28", "2026-12-28", "2026-12-29"):
         player("ok", name="test.move", once=f"24 {day}")
     player("failed", name="test.move", why="broken", once="24 2026-12-28")
-    until(lambda: proxy.batches)
+    until(lambda: len(proxy.points) == 4)
     ids = [p["id"] for p in proxy.points]
     assert ids[0] == ids[1] == "c3b577b4-68f3-567e-946b-df52e64881a0" == str(uuid.uuid5(ONCES, "test.move ok 24 2026-12-28"))
     assert len(set(ids)) == 3
+
+
+@pytest.mark.needs("once")
+def test_a_share_of_what_is_said_once(player: Player, proxies: Callable[..., Proxy]):
+    """Somebody who opens the app nine times has the chance to be in the share that somebody has who opens it once."""
+    proxy = proxies(shares={"busy": 0.4}, full=5000)
+    started(player, proxy, "busy", "m")
+    for _ in range(3):
+        for person in range(100):
+            player("ok", name="busy", once=f"{person} 2026-12-28")
+    player("failed", name="m", why="broken")
+    until(lambda: proxy.batches)
+    sent = Counter((p["id"], p["stands_for"]) for p in proxy.points if p["metric"] == "busy")
+    assert 20 < len(sent) < 60 and set(sent.values()) == {3}
+    assert 60 < sum(stands_for for _, stands_for in sent) < 140

@@ -54,7 +54,7 @@ class Player:
         assert self._runs.stdin and self._runs.stdout
         self._runs.stdin.close()
         self._runs.stdout.close()
-        self._runs.wait(30)
+        assert self._runs.wait(30) == 0     # Go's race detector says so at the end
 
 
 class Proxy:

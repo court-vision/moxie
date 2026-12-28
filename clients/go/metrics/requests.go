@@ -79,13 +79,15 @@ func (a *answer) Write(b []byte) (int, error) {
 // Unwrap is how http.ResponseController finds what the writer below can do, such as a deadline.
 func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
-// Flush is for a handler that asks the writer itself whether it can.
-func (a *answer) Flush() {
+// FlushError is what http.ResponseController asks for, and Flush for a handler that asks the writer itself.
+func (a *answer) FlushError() error {
 	if a.status == 0 {
 		a.WriteHeader(http.StatusOK)
 	}
-	_ = http.NewResponseController(a.ResponseWriter).Flush()
+	return http.NewResponseController(a.ResponseWriter).Flush()
 }
+
+func (a *answer) Flush() { _ = a.FlushError() }
 
 // gone says whether the caller is. The server ends a request's context when its connection closes.
 func (a *answer) gone() bool { return a.r.Context().Err() != nil }
