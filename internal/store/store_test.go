@@ -153,6 +153,23 @@ func TestWhatPostgresCantKeepIsKeptWithoutIt(t *testing.T) {
 	}
 }
 
+func TestARuleGoesAcrossTheSubjects(t *testing.T) {
+	s, _ := open(t)
+	s.mustSay(t, contract.Metric{Name: "features.answer", About: "a question", Subject: "question",
+		Rules: []contract.Rule{inARow(contract.Critical, 2, "question")}})
+	at := now().Add(-10 * time.Minute)
+	fail := func(question string) contract.Point {
+		at = at.Add(time.Second)
+		return point("features.answer", question, contract.Failed, at)
+	}
+	if s.mustTake(t, fail("day_plan"), fail("day_plan"), fail("day_plan")).Changed {
+		t.Error("one question's failures opened it")
+	}
+	if !s.mustTake(t, fail("trades_find")).Changed {
+		t.Error("a second question's failure didn't open it")
+	}
+}
+
 func TestAnAlertOpensOnceAndCloses(t *testing.T) {
 	s, db := open(t)
 	ctx := context.Background()

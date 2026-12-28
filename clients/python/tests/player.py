@@ -1,10 +1,19 @@
 """Does with the Python client what the list of cases tells it to: a line of JSON says what, and a line of JSON says what came of
 it. Every client has one, and clients/cases has the list."""
 
+import asyncio
 import json
+import socket
 import sys
+import threading
+import time
+from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import StreamingResponse
 
 import metrics_client
 from metrics_client import client
@@ -24,6 +33,55 @@ def _more(o: dict[str, Any]) -> dict[str, Any]:
     if "subject" in o:
         more[_made[o["name"]].subject or "subject"] = o["subject"]
     return {**more, **o.get("labels", {})}
+
+
+def _serve() -> int:
+    """Answers a few routes, each request timed."""
+    from metrics_client.asgi import Timed       # a service that times none doesn't say that it does
+
+    app = FastAPI()
+    app.add_middleware(Timed)
+
+    @app.get("/health")
+    async def health() -> None: ...
+
+    @app.get("/things/{id}")
+    async def thing(id: str) -> str:
+        return "a thing"
+
+    @app.post("/things/{id}")
+    async def no(id: str) -> Response:
+        return Response(status_code=409)
+
+    @app.get("/down")
+    async def down() -> Response:
+        return Response(status_code=503)
+
+    @app.get("/crash")
+    async def crash() -> None:
+        raise RuntimeError("a slip")
+
+    @app.get("/slow")
+    async def slow(request: Request) -> None:
+        for _ in range(30):
+            if await request.is_disconnected():
+                return
+            await asyncio.sleep(0.01)
+
+    @app.get("/stream")
+    async def stream() -> StreamingResponse:
+        async def events() -> AsyncIterator[str]:
+            yield "data: 1\n\n"
+            await asyncio.sleep(0.3)
+            yield "data: 2\n\n"
+        return StreamingResponse(events(), media_type="text/event-stream")
+
+    listener = socket.create_server(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(app, log_config=None, log_level="critical"))
+    threading.Thread(target=server.run, args=([listener],), daemon=True).start()
+    while not server.started:       # a request that comes before then waits, and nobody times that
+        time.sleep(0.005)
+    return listener.getsockname()[1]
 
 
 def play(o: dict[str, Any]) -> dict[str, Any]:
@@ -50,6 +108,8 @@ def play(o: dict[str, Any]) -> dict[str, Any]:
             getattr(_made[o["name"]], o["do"])(o["why"], value=o.get("value"), **_more(o))
         case "is":
             return {"so": _made[o["name"]](o["so"], saw=o.get("value"), why=o.get("why"), **_more(o))}
+        case "serve":
+            return {"port": _serve()}
         case other:
             return {"error": f"no such thing: {other}"}
     return {}

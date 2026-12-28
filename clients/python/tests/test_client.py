@@ -6,6 +6,8 @@ import json
 import os
 import threading
 import time
+import uuid
+from collections import Counter
 from typing import Any, Callable, Optional
 
 import pytest
@@ -47,7 +49,7 @@ def until(true: Callable[[], object], what: str = "it") -> None:
 
 
 def point(outcome: str = "ok", metric: str = "m", subject: str = "") -> Any:
-    return {"id": os.urandom(4).hex(), "at": "2026-12-25T12:00:00Z", "metric": metric, "outcome": outcome, "subject": subject}
+    return {"id": str(uuid.uuid4()), "at": "2026-12-25T12:00:00Z", "metric": metric, "outcome": outcome, "subject": subject}
 
 
 def started(proxy: Proxy, *known: str) -> Client:
@@ -173,6 +175,20 @@ def test_a_share_of_the_successes():
     assert 700 < len(sent) < 1100
     assert 2500 < sum(p["stands_for"] for p in sent) < 3500
     assert len([p for p in proxy.points if "stands_for" not in p]) == 3
+
+
+def test_what_is_said_again_and_again_is_in_the_share_or_not():
+    proxy = Proxy(shares={"busy": 0.4}, full=5000)
+    client = started(proxy, "busy", "m")
+    people = [point(metric="busy") for _ in range(300)]
+    for _ in range(3):
+        for one in people:
+            client.add(one.copy())
+    client.add(point("failed"))
+    until(lambda: client._thread is None)
+    sent = Counter((p["id"], p["stands_for"]) for p in proxy.points if p["metric"] == "busy")
+    assert 80 < len(sent) < 160 and set(sent.values()) == {3}
+    assert 200 < sum(stands_for for _, stands_for in sent) < 400
 
 
 def test_a_metric_that_comes_late_or_that_the_proxy_forgot():

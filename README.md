@@ -81,9 +81,11 @@ The types come from [typestry](https://github.com/court-vision/typestry), as its
   that came back within a day of closing sends none by itself. Once told, a warning is on the page until it closes.
 - When nothing can be saved for 45 seconds, the owners hear that too. It is the one alert that is kept in memory.
 
-There is one kind of rule so far, so many failures in a row, for one subject or across different values of a label. A rule may
-name the subjects it is for, and one that names none is for the rest: a job that runs every five seconds takes more failures
-than one that runs at night. Another kind of rule comes with the first metric that needs it.
+There is one kind of rule so far, so many failures in a row, for one subject or across different values of a label. It may go
+across the subjects themselves, by the word that the metric has for them: three different questions that got no answer say more
+than one that got none three times. A rule may name the subjects it is for, and one that names none is for the rest: a job that
+runs every five seconds takes more failures than one that runs at night. Another kind of rule comes with the first metric that
+needs it.
 
 A rule counts the points that are kept, so it looks back 30 days at most. For something that comes round once a week, ask for
 no more than four in a row.
@@ -179,13 +181,15 @@ It speaks plain HTTP: this service is on a private network.
 ### What every request takes
 
 `api.request` is the same metric in every service, so that they can be put side by side. A client times a server's requests
-by itself: `metrics.Requests(mux)` around a Go server's `http.ServeMux`, and `metrics_client::requests(router)` around an axum
-`Router`.
+by itself: `metrics.Requests(mux)` around a Go server's `http.ServeMux`, `metrics_client::requests(router)` around an axum
+`Router`, and in a FastAPI or Starlette app `app.add_middleware(Timed)` from `metrics_client.asgi`, added last so that it is
+the outermost.
 
 - Its subject is the method and the route's pattern (`GET /v1/players/{player_id}`), its value the time in ms until the last byte
   of the answer, and its label `status`. `at` is when the request came in.
 - Under 400 is `ok`, 400 to 499 is `refused`, and 500 and over is `failed`, as is something that breaks before or halfway through
-  the answer. A caller who left before there was an answer is a 499.
+  the answer. A caller who left before there was an answer is a 499. One break goes unseen in Python: a `BaseHTTPMiddleware`
+  inside `Timed` ends an answer that broke halfway as if it were whole, so that one keeps the status it began with.
 - An event stream is timed until its first byte: how long it stays open says nothing of how fast it was.
 - A route for any method has `OTHER` where the request's isn't one of HTTP's own, so no caller writes a subject.
 - Left out: `/health`, `/ping` and `/`, `OPTIONS` and `HEAD`, and a path that no route is for.
@@ -195,7 +199,8 @@ by itself: `metrics.Requests(mux)` around a Go server's `http.ServeMux`, and `me
 `once` (`metrics.Once` in Go, `.once` in Rust) makes a point's id of its metric, its outcome and a text, so however often it
 is sent, it is kept once: a person who opens the app nine times is one person that day, and nobody can read back who. The day
 is part of what is kept once, by the point's time in UTC, so the same text on two days is two points. The id is the version 5
-UUID of `<metric> <outcome> <text>` in the namespace `6f0c3b0e-3d0b-5c0a-9a52-6d0d1b7b5a11`, whichever client sends it.
+UUID of `<metric> <outcome> <text>` in the namespace `6f0c3b0e-3d0b-5c0a-9a52-6d0d1b7b5a11`, whichever client sends it. An
+empty text is as good as none: each point then counts.
 
 ## Running it
 

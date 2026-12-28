@@ -21,12 +21,13 @@ log = logging.getLogger("metrics_client")
 NAME = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9_]+)*")
 LONGEST = {"name": 64, "about": 300, "subject": 64, "unit": 16, "across": 64, "title": 120, "do": 500}     # as the contract has it
 MOST_SUBJECTS = 200
+ONCE = uuid.UUID("6f0c3b0e-3d0b-5c0a-9a52-6d0d1b7b5a11")   # the same in every language's client
 
 
 def in_a_row(count: int, *, level: metrics.Level, title: str, do: str, across: Optional[str] = None,
              subjects: Iterable[str] = ()) -> metrics.Rule:
     """An alert once so many have failed one after another. `across` names a label: the failures then have to come from
-    so many different ones of it, whatever their subject. `subjects` says which ones the rule is for: a rule without any is
+    so many different ones of it, whatever their subject. It may be the metric's own word for its subjects too. `subjects` says which ones the rule is for: a rule without any is
     for those that no other rule of the metric names. `do` says what to do about it, and an alert that can't say so is
     noise."""
     rule: metrics.Rule = {"kind": "in_a_row", "count": count, "level": level, "title": title, "do": do}
@@ -65,34 +66,39 @@ class Metric:
             raise ValueError(f"{name}: a rule across a label and a rule for some subjects can't be on one metric")
         client.know(self.said)
 
-    def ok(self, *, value: Optional[float] = None, detail: Any = None, at: Optional[datetime] = None, **labels: Any) -> None:
+    # `once` is for what may be said more than once and should count once, such as somebody's first visit of a day: the
+    # point's id is made from it, and the proxy keeps one point of an id each day (UTC, by `at`). Nobody can read it back.
+
+    def ok(self, *, value: Optional[float] = None, detail: Any = None, at: Optional[datetime] = None,
+           once: Optional[str] = None, **labels: Any) -> None:
         """It went as it should."""
-        self._add("ok", None, value, detail, at, labels)
+        self._add("ok", None, value, detail, at, once, labels)
 
     def refused(self, why: str, *, value: Optional[float] = None, detail: Any = None, at: Optional[datetime] = None,
-                **labels: Any) -> None:
+                once: Optional[str] = None, **labels: Any) -> None:
         """A normal no. It is counted, and no rule looks at it."""
-        self._add("refused", why, value, detail, at, labels)
+        self._add("refused", why, value, detail, at, once, labels)
 
     def failed(self, why: str, *, value: Optional[float] = None, detail: Any = None, at: Optional[datetime] = None,
-               **labels: Any) -> None:
+               once: Optional[str] = None, **labels: Any) -> None:
         """It went wrong. This is sent at once, and only this can open an alert."""
-        self._add("failed", why, value, detail, at, labels)
+        self._add("failed", why, value, detail, at, once, labels)
 
     def _add(self, outcome: metrics.Outcome, why: Optional[str], value: Optional[float], detail: Any,
-             at: Optional[datetime], labels: dict[str, Any]) -> None:
+             at: Optional[datetime], once: Optional[str], labels: dict[str, Any]) -> None:
         try:
-            client.add(self._point(outcome, why, value, detail, at, labels))
+            client.add(self._point(outcome, why, value, detail, at, once, labels))
         except Exception:  # what is measured must never notice that it is
             log.exception("metric_not_recorded: %s", self.name)
 
     def _point(self, outcome: metrics.Outcome, why: Optional[str], value: Optional[float], detail: Any,
-               at: Optional[datetime], labels: dict[str, Any]) -> metrics.Point:
+               at: Optional[datetime], once: Optional[str], labels: dict[str, Any]) -> metrics.Point:
         when = at or datetime.now(timezone.utc)
         number = _number(value)
         if when.tzinfo is None:
             raise ValueError("`at` has no time zone")
-        point: metrics.Point = {"id": str(uuid.uuid4()), "at": when.isoformat(), "metric": self.name, "outcome": outcome}
+        made = uuid.uuid5(ONCE, f"{self.name} {outcome} {once}") if once else uuid.uuid4()
+        point: metrics.Point = {"id": str(made), "at": when.isoformat(), "metric": self.name, "outcome": outcome}
         if self.subject and (which := labels.pop(self.subject, None)) is not None:
             point["subject"] = _text(which)
         if said := {name: _text(label) for name, label in labels.items() if label is not None}:
@@ -119,7 +125,7 @@ class Check(Metric):
         if not passed and not why:
             number = _number(saw)
             why = "it isn't so" if number is None else f"saw {number:g}"
-        self._add("ok" if passed else "failed", None if passed else why, saw, detail, None, labels)
+        self._add("ok" if passed else "failed", None if passed else why, saw, detail, None, None, labels)
         return passed
 
 
