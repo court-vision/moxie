@@ -17,6 +17,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/court-vision/moxie/internal/jobs"
 	"github.com/court-vision/moxie/internal/notify"
 	"github.com/court-vision/moxie/internal/serve"
 	"github.com/court-vision/moxie/internal/store"
@@ -118,11 +119,12 @@ func run(cfg config) error {
 	server := &serve.Server{
 		Store: db, Token: cfg.token, Log: log,
 		Changed: func() { teller.Wake(stopped) },
+		Jobs:    jobs.Jobs{Store: db, Sender: sender, Owners: cfg.owners, Page: cfg.page, Log: log, Now: time.Now},
 		Outage:  &serve.Outage{Sender: sender, Owners: cfg.owners, Page: cfg.page, Log: log, After: 45 * time.Second, Now: time.Now},
 	}
 	srv := &http.Server{
 		Addr: ":" + cfg.port, Handler: server.Handler(),
-		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute,
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 2 * time.Minute,
 	}
 	teller.Wake(stopped) // what the last build didn't get to
 

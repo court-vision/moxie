@@ -265,7 +265,7 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 	problems := map[string]*problem{}
 	var keys []string
 	for _, g := range order {
-		for _, rule := range known[g.metric].rules {
+		for _, rule := range rules.For(known[g.metric].rules, g.subject) {
 			key := rules.Key(service, g.metric, rule, g.subject)
 			if problems[key] == nil {
 				problems[key] = &problem{rule: rule, metric: g.metric, subject: rules.Subject(rule, g.subject)}
@@ -381,6 +381,11 @@ func (s *Store) Declare(ctx context.Context, said contract.Metrics) (map[string]
 			if m.Rules == nil {
 				m.Rules = []contract.Rule{}
 			}
+			for _, rule := range m.Rules {
+				for i, subject := range rule.Subjects {
+					rule.Subjects[i] = cut(subject, maxLabel) // as its points are kept, or the rule finds none of them
+				}
+			}
 			raw, err := json.Marshal(m.Rules)
 			if err != nil {
 				return err
@@ -426,7 +431,7 @@ func closeRuleless(ctx context.Context, tx pgx.Tx, said contract.Metrics) error 
 			continue // it says nothing about this one
 		}
 		has := slices.ContainsFunc(said.Metrics, func(m contract.Metric) bool {
-			return m.Name == a.Metric && slices.ContainsFunc(m.Rules, func(r contract.Rule) bool {
+			return m.Name == a.Metric && slices.ContainsFunc(rules.For(m.Rules, a.Subject), func(r contract.Rule) bool {
 				return rules.Key(said.Service, m.Name, r, a.Subject) == a.Key
 			})
 		})
@@ -456,12 +461,15 @@ type Alert struct {
 	Failures int
 }
 
+// columns are an alert as the struct has it.
+const columns = `id, service, metric, subject, title, what_to_do, coalesce(why, ''), opened_at, last_at, closed_at, failures`
+
 // Untold are the critical alerts that nobody has heard of yet, and the ones that are over and nobody has heard that. One
 // that was over before it could be told is told as over: what became of the first message may only be unknown here. After a
 // day it is no news any more, and stays on the page.
 func (s *Store) Untold(ctx context.Context) ([]Alert, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, service, metric, subject, title, what_to_do, coalesce(why, ''), opened_at, last_at, closed_at, failures
+		SELECT `+columns+`
 		FROM ops.alerts
 		WHERE level = 'critical'
 		  AND ((closed_at IS NULL AND told_open_at IS NULL)
@@ -482,6 +490,74 @@ func (s *Store) Told(ctx context.Context, id int64, closed bool) error {
 	}
 	_, err := s.pool.Exec(ctx, `UPDATE ops.alerts SET `+column+` = now() WHERE id = $1`, id)
 	return err
+}
+
+// Morning is what the owners are to read of in the morning.
+type Morning struct {
+	// New are the warnings that nobody has heard of. One that is over is among them: it may still be something to do.
+	New []Alert
+	// Back came back within a day of closing. They are worth no email of their own.
+	Back []Alert
+	// Critical are the critical ones that are open, also one whose own message hasn't gone out yet.
+	Critical []Alert
+}
+
+const (
+	// news is how long a warning that is over is still told. It is longer than a day, for a morning that was missed.
+	news = 2 * 24 * time.Hour
+	// lasts is when one that came back is no longer a flicker.
+	lasts = 24 * time.Hour
+)
+
+// Morning reads what is open, and what came and went. It is one look at the table: with one for each part, a warning that
+// closes in between would be in two of them.
+func (s *Store) Morning(ctx context.Context) (Morning, error) {
+	now := s.now()
+	rows, err := s.pool.Query(ctx, `
+		SELECT CASE WHEN level = 'critical' THEN 'critical'
+		            WHEN NOT quiet OR (closed_at IS NULL AND opened_at <= $2) THEN 'new'
+		            ELSE 'back' END,
+		       `+columns+`
+		FROM ops.alerts
+		WHERE (level = 'critical' AND closed_at IS NULL)
+		   OR (level = 'warning' AND told_open_at IS NULL AND (closed_at IS NULL OR (closed_by = 'well' AND closed_at > $1)))
+		ORDER BY service, metric, subject, opened_at`, now.Add(-news), now.Add(-lasts))
+	if err != nil {
+		return Morning{}, err
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+		Part string
+		Alert
+	}])
+	if err != nil {
+		return Morning{}, err
+	}
+	var m Morning
+	part := map[string]*[]Alert{"new": &m.New, "back": &m.Back, "critical": &m.Critical}
+	for _, f := range found {
+		*part[f.Part] = append(*part[f.Part], f.Alert)
+	}
+	return m, nil
+}
+
+// ToldMorning notes that somebody read of these.
+func (s *Store) ToldMorning(ctx context.Context, m Morning) error {
+	var ids []int64
+	for _, a := range slices.Concat(m.New, m.Back) {
+		ids = append(ids, a.ID)
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE ops.alerts SET told_open_at = now() WHERE id = ANY ($1)`, ids)
+	return err
+}
+
+// Kept is how long a point is.
+const Kept = 30 * 24 * time.Hour
+
+// DropOldDays lets go of the points of every day that is longer ago than they are kept, and says how many days that were.
+func (s *Store) DropOldDays(ctx context.Context) (int, error) {
+	var days int
+	err := s.pool.QueryRow(ctx, `SELECT ops.metric_points_drop($1::text::date)`, dayOf(s.now().Add(-Kept))).Scan(&days)
+	return days, err
 }
 
 func dayOf(at time.Time) string { return at.UTC().Format(time.DateOnly) }

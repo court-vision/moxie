@@ -21,10 +21,11 @@ name, an address or what somebody wrote.
 
 A service calls `start` once it runs and `stop` before it ends. Until `start`, and without an address to send to, nothing
 is kept, so a test or a local run needs neither. Nothing here raises, waits or talks to a database: a point goes in a queue
-in memory, and a thread that lives only while there is something to send sends it.
+in memory, and a thread that lives only while there is something to send sends it. `flush` alone waits, for a caller that is
+about to have its points read back.
 """
 
-from metrics_client.client import recording, start, stop
+from metrics_client.client import flush, recording, start, stop
 from metrics_client.metrics import Check, Metric, check, in_a_row, metric
 
-__all__ = ["Check", "Metric", "check", "in_a_row", "metric", "recording", "start", "stop"]
+__all__ = ["Check", "Metric", "check", "flush", "in_a_row", "metric", "recording", "start", "stop"]

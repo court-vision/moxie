@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	_ "time/tzdata" // the image has none
 
 	"github.com/court-vision/typestry/go/notifier"
 
@@ -69,18 +70,38 @@ func (s Service) Send(ctx context.Context, m Message) error {
 	return err
 }
 
+// Eastern is the time that a message gives, whoever reads it.
+var Eastern = func() *time.Location {
+	at, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		panic(err) // it can't be: time/tzdata brings the zones along
+	}
+	return at
+}()
+
+// When is a time as a message gives it.
+func When(at time.Time) string { return at.In(Eastern).Format("Jan 2 3:04 PM") + " ET" }
+
+// title says which one it is, where a metric has many.
+func title(a store.Alert) string {
+	if a.Subject == "" {
+		return a.Title
+	}
+	return a.Title + ": " + a.Subject
+}
+
 // Opened is what somebody hears when something broke.
 func Opened(a store.Alert, page string) Message {
 	what := a.Service + " " + a.Metric
 	if a.Subject != "" {
 		what += " (" + a.Subject + ")"
 	}
-	lines := []string{a.Title + ".", ""}
+	lines := []string{title(a) + ".", ""}
 	if a.Why != "" {
 		lines = append(lines, "The last one said: "+a.Why, "")
 	}
 	lines = append(lines, "What to do: "+a.Do, "",
-		fmt.Sprintf("%s failed %s since %s.", what, times(a.Failures), a.OpenedAt.UTC().Format("Jan 2 15:04 UTC")))
+		fmt.Sprintf("%s failed %s since %s.", what, times(a.Failures), When(a.OpenedAt)))
 	if page != "" {
 		lines = append(lines, page)
 	}
@@ -89,7 +110,7 @@ func Opened(a store.Alert, page string) Message {
 		line = a.Why + ". " + a.Do
 	}
 	return Message{
-		Key: tag(a) + "-open", By: notifier.WayPush, Title: a.Title, Line: line,
+		Key: tag(a) + "-open", By: notifier.WayPush, Title: title(a), Line: line,
 		Body: strings.Join(lines, "\n"), URL: page, Tag: tag(a),
 	}
 }
@@ -103,7 +124,7 @@ func Closed(a store.Alert, page string) Message {
 		body += "\n\n" + page
 	}
 	return Message{
-		Key: tag(a) + "-closed", By: notifier.WayPush, Title: "Recovered: " + a.Title, Line: text,
+		Key: tag(a) + "-closed", By: notifier.WayPush, Title: "Recovered: " + title(a), Line: text,
 		Body: body, URL: page, Tag: tag(a),
 	}
 }

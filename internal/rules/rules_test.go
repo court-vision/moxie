@@ -48,3 +48,24 @@ func TestKey(t *testing.T) {
 		t.Error("two problems have one name")
 	}
 }
+
+func TestFor(t *testing.T) {
+	fast := contract.Rule{Count: 9, Subjects: []string{"live-stats"}}
+	slow := contract.Rule{Count: 3, Subjects: []string{"news", "playoffs"}}
+	rest := contract.Rule{Count: 2}
+	for subject, want := range map[string]int{"live-stats": 9, "playoffs": 3, "a new job": 2, "": 2} {
+		if got := For([]contract.Rule{rest, fast, slow}, subject); len(got) != 1 || got[0].Count != want {
+			t.Errorf("%q goes by %+v", subject, got)
+		}
+	}
+	if got := For([]contract.Rule{fast}, "news"); len(got) != 0 {
+		t.Errorf("a subject that no rule is for goes by %+v", got)
+	}
+}
+
+func TestClash(t *testing.T) {
+	across, named, plain := contract.Rule{Across: "team"}, contract.Rule{Subjects: []string{"a"}}, contract.Rule{}
+	if Clash([]contract.Rule{across, plain}) != "" || Clash([]contract.Rule{named, plain}) != "" || Clash([]contract.Rule{plain, across, named}) == "" {
+		t.Error("only a rule across a label and one for some subjects clash")
+	}
+}

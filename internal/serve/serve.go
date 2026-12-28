@@ -18,12 +18,14 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/court-vision/moxie/internal/contract"
+	"github.com/court-vision/moxie/internal/rules"
 	"github.com/court-vision/moxie/internal/store"
 )
 
 const (
 	maxBody  = 8 << 20 // unpacked: 5,000 points are about 2 MB
 	saveTime = 15 * time.Second
+	jobTime  = 75 * time.Second // the morning's email may wait for the notification service
 	pingTime = 3 * time.Second
 )
 
@@ -40,8 +42,15 @@ type Store interface {
 	Ping(ctx context.Context) error
 }
 
+// Jobs is the work that comes round by the calendar.
+type Jobs interface {
+	Timers() []contract.Timer
+	Run(ctx context.Context, job contract.Job) (contract.JobDone, error)
+}
+
 type Server struct {
 	Store  Store
+	Jobs   Jobs
 	Outage *Outage
 	// Changed is called when an alert opened or closed.
 	Changed func()
@@ -54,6 +63,11 @@ type (
 	takeOut struct{ Body contract.PointsTaken }
 	sayIn   struct{ Body contract.Metrics }
 	sayOut  struct{ Body contract.MetricsKnown }
+	dueOut  struct{ Body contract.Timers }
+	jobIn   struct {
+		Job contract.Job `path:"job"`
+	}
+	jobOut struct{ Body contract.JobDone }
 )
 
 // API is every call another service makes, on mux.
@@ -77,6 +91,14 @@ func (s *Server) API(mux *http.ServeMux) huma.API {
 		OperationID: "know_metrics", Method: http.MethodPost, Path: "/v1/metrics", MaxBodyBytes: maxBody,
 		Summary: "Here is what I measure, and when it is a problem.",
 	}, s.know)
+	huma.Register(api, huma.Operation{
+		OperationID: "read_timers", Method: http.MethodPost, Path: "/v1/timers",
+		Summary: "When is each of your jobs due? For whoever keeps the calendar.",
+	}, s.timers)
+	huma.Register(api, huma.Operation{
+		OperationID: "run_job", Method: http.MethodPost, Path: "/v1/jobs/{job}",
+		Summary: "This job is due. It has run once this answers.",
+	}, s.job)
 	return api
 }
 
@@ -114,6 +136,9 @@ func (s *Server) know(ctx context.Context, in *sayIn) (*sayOut, error) {
 			return nil, huma.Error422UnprocessableEntity(m.Name + " is there twice")
 		}
 		seen[m.Name] = true
+		if clash := rules.Clash(m.Rules); clash != "" {
+			return nil, huma.Error422UnprocessableEntity(m.Name + ": " + clash)
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, saveTime)
 	defer cancel()
@@ -124,6 +149,21 @@ func (s *Server) know(ctx context.Context, in *sayIn) (*sayOut, error) {
 	s.Outage.Over()
 	s.Log.Info().Str("from", in.Body.Service).Int("metrics", len(in.Body.Metrics)).Msg("metrics_known")
 	return &sayOut{contract.MetricsKnown{Pace: pace(shares)}}, nil
+}
+
+func (s *Server) timers(context.Context, *struct{}) (*dueOut, error) {
+	return &dueOut{contract.Timers{Timers: s.Jobs.Timers()}}, nil
+}
+
+func (s *Server) job(ctx context.Context, in *jobIn) (*jobOut, error) {
+	ctx, cancel := context.WithTimeout(ctx, jobTime)
+	defer cancel()
+	done, err := s.Jobs.Run(ctx, in.Job)
+	if err != nil {
+		s.Log.Error().Err(err).Str("job", string(in.Job)).Msg("job_failed")
+		return nil, huma.Error503ServiceUnavailable("not done, ask again")
+	}
+	return &jobOut{done}, nil
 }
 
 func pace(shares map[string]float64) contract.Pace {
