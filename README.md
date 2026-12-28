@@ -118,6 +118,20 @@ with metrics_client.recording() as points:              # in a test
     ...
 ```
 
+**What counts once.** `SEEN.ok(who="user", once=f"{user} {day}")` makes the point's id from that text, and the proxy keeps one
+point of an id a day (UTC, by its `at`). So a person who comes back twenty times is one, the daily total says how many people
+there were, and nothing says who.
+
+**How long a service takes to answer** is the metric `api.request`, which means the same in every service, so one page can show
+them all. Its subject is the method and the route's pattern, its value the time in ms, its label `status`. Under 400 is ok, 400
+to 499 refused, the rest failed, and five failures of a route in a row are a warning. A service sends it with one line:
+
+```python
+from metrics_client.asgi import Timed
+
+app.add_middleware(Timed)       # last, so that it is the outermost
+```
+
 Without an address it keeps nothing, so a test or a local run needs no setting. It needs `typestry` too, at a commit that has
 the contract `metrics`: the service pins that one itself, since it may read other contracts from it.
 
