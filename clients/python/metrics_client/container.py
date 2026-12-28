@@ -47,6 +47,11 @@ class Container:
     def __init__(self, root: Path = Path("/"), now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.root = root
         self.now = now
+        self.forget()
+
+    def forget(self) -> None:
+        """As if nobody had looked: also what a forked process starts from, since its lock may be held by a thread that it
+        doesn't have."""
         self._lock = threading.Lock()
         self._slot = -1                         # the five minutes that the last look was in
         self._took: Optional[Took] = None       # at the last look
@@ -90,6 +95,7 @@ def _line(text: str, word: str) -> Optional[int]:
 
 
 _own = Container()
+os.register_at_fork(after_in_child=_own.forget)
 
 
 def hardware() -> None:

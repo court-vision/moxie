@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 
 import pytest
 
-from metrics_client import client as module
+from metrics_client import client as module, container
 from metrics_client.client import Client, Refused
 
 PACE = {"gather_ms": 60_000, "full": 500, "hold": 5000}
@@ -352,11 +352,12 @@ def test_a_forked_process_starts_from_nothing():
     client.start("backend", proxy)
     module.add(point())
     ours, theirs = os.pipe()
-    with client._changed:       # held as the fork happens, by a thread that the child hasn't got
+    with client._changed, container._own._lock:     # held as the fork happens, by a thread that the child hasn't got
         child = os.fork()
         if child == 0:
             module.add(point())     # not started here yet
             fine = not client._queue and client._thread is None and threading.active_count() == 1
+            fine = fine and not container._own._lock.locked()
             os.write(theirs, b"y" if fine else b"n")
             os._exit(0)
     os.waitpid(child, 0)

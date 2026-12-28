@@ -6,6 +6,7 @@
 package hardware
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -62,12 +63,26 @@ type Meter struct {
 	used time.Duration
 }
 
-// Slot is which five minutes a moment is in. It never crosses midnight UTC.
-func Slot(now time.Time) int64 { return now.Unix() / int64(Every/time.Second) }
+// slotOf is which five minutes a moment is in. None crosses midnight UTC, and what counts once does so by the day.
+func slotOf(now time.Time) int64 { return now.Unix() / int64(Every/time.Second) }
+
+// Once is what a container's readings of these five minutes have in common, whichever process looked: they count once.
+func Once(container string, now time.Time) string {
+	return fmt.Sprintf("%s %d", container, slotOf(now))
+}
+
+// Container tells the one that this runs in from another that runs the same service.
+func Container() string {
+	if id := os.Getenv("RAILWAY_REPLICA_ID"); id != "" {
+		return id
+	}
+	name, _ := os.Hostname()
+	return name
+}
 
 // Due says whether to look now. It says so to one caller in each five minutes.
 func (m *Meter) Due(now time.Time) bool {
-	slot := Slot(now)
+	slot := slotOf(now)
 	return m.slot.Load() != slot && m.slot.Swap(slot) != slot
 }
 

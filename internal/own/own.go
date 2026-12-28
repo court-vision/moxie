@@ -37,10 +37,10 @@ func (h *Hardware) Look(ctx context.Context) {
 	if !h.service.Due(now) {
 		return
 	}
-	err := h.save(ctx, "moxie", h.service.Look(h.Files, now), now)
+	err := h.save(ctx, "moxie", hardware.Container(), h.service.Look(h.Files, now), now)
 	files, unread := h.Store.Files(ctx)
 	if unread == nil {
-		unread = h.save(ctx, "postgres", h.database.Look(in(files), now), now)
+		unread = h.save(ctx, "postgres", "postgres", h.database.Look(in(files), now), now)
 	}
 	if err := errors.Join(err, unread); err != nil {
 		h.Log.Warn().Err(err).Msg("hardware_not_measured")
@@ -56,13 +56,18 @@ func in(files map[string]string) hardware.Files {
 	}
 }
 
-func (h *Hardware) save(ctx context.Context, service string, seen hardware.Reading, now time.Time) error {
+// onces makes the id of what counts once, as in every client (the README has it). A deploy has two of us for a moment, and both
+// look at the one database.
+var onces = uuid.MustParse("6f0c3b0e-3d0b-5c0a-9a52-6d0d1b7b5a11")
+
+func (h *Hardware) save(ctx context.Context, service, container string, seen hardware.Reading, now time.Time) error {
 	points := contract.Points{Service: service}
 	what := contract.Metrics{Service: service, Adds: true}
 	add := func(measure hardware.Measure, value *float64) {
 		if value != nil {
+			id := uuid.NewSHA1(onces, []byte(measure.Name+" ok "+hardware.Once(container, now)))
 			points.Points = append(points.Points,
-				contract.Point{ID: uuid.New(), At: now, Metric: measure.Name, Outcome: contract.OK, Value: value})
+				contract.Point{ID: id, At: now, Metric: measure.Name, Outcome: contract.OK, Value: value})
 			what.Metrics = append(what.Metrics, contract.Metric{Name: measure.Name, About: measure.About, Unit: measure.Unit})
 		}
 	}

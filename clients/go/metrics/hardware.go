@@ -3,7 +3,6 @@ package metrics
 import (
 	"fmt"
 	"log/slog"
-	"os"
 	"sync"
 
 	"github.com/court-vision/moxie/clients/go/hardware"
@@ -40,20 +39,11 @@ func Hardware() {
 		return
 	}
 	seen := own.Look(hardware.Under(here.Root), now)
-	once := Once(fmt.Sprintf("%s %d", container(), hardware.Slot(now)))
+	once := Once(hardware.Once(hardware.Container(), now))
 	if seen.Memory != nil {
 		memory().OK(Value(*seen.Memory), At(now), once)
 	}
 	if seen.CPU != nil {
 		cpu().OK(Value(*seen.CPU), At(now), once)
 	}
-}
-
-// container tells this one from another that runs the same service.
-func container() string {
-	if id := os.Getenv("RAILWAY_REPLICA_ID"); id != "" {
-		return id
-	}
-	name, _ := os.Hostname()
-	return name
 }
