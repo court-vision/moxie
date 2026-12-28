@@ -80,10 +80,11 @@ func Container() string {
 	return name
 }
 
-// Due says whether to look now. It says so to one caller in each five minutes.
+// Due says whether to look now. It says so to one caller in each five minutes, and not to one that comes late, with a moment
+// from before the last look.
 func (m *Meter) Due(now time.Time) bool {
-	slot := slotOf(now)
-	return m.slot.Load() != slot && m.slot.Swap(slot) != slot
+	slot, last := slotOf(now), m.slot.Load()
+	return slot > last && m.slot.CompareAndSwap(last, slot)
 }
 
 // Look reads the files. The first look can't tell how busy the processor was, since that takes two.
@@ -114,8 +115,11 @@ func (m *Meter) busy(used time.Duration, now time.Time) *float64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	before, since := m.used, m.at
+	if !now.After(since) {
+		return nil // a later look was faster than this one
+	}
 	m.used, m.at = used, now
-	if since.IsZero() || !now.After(since) || used < before { // it started again
+	if since.IsZero() || used < before { // it started again
 		return nil
 	}
 	percent := 100 * float64(used-before) / float64(now.Sub(since))

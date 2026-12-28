@@ -57,12 +57,11 @@ class Container:
         self._took: Optional[Took] = None       # at the last look
 
     def look(self) -> None:
-        now = self.now()
-        slot = int(now.timestamp()) // EVERY    # never one that crosses midnight UTC, and `once` counts by the day
-        if slot == self._slot or not client.sends():
+        if _slot(self.now()) == self._slot or not client.sends():
             return
         with self._lock:
-            if slot == self._slot:
+            now = self.now()    # read again: whoever waited here brings a moment from before the last look
+            if (slot := _slot(now)) == self._slot:
                 return
             self._slot, before = slot, self._took
             if (about := self._read("sys/fs/cgroup/cpu.stat")) is None:
@@ -87,6 +86,11 @@ class Container:
             return (self.root / path).read_text()
         except OSError:
             return None
+
+
+def _slot(now: datetime) -> int:
+    """Which five minutes it is in. None crosses midnight UTC, and `once` counts by the day."""
+    return int(now.timestamp()) // EVERY
 
 
 def _line(text: str, word: str) -> Optional[int]:

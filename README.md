@@ -64,8 +64,8 @@ Two are for the calendar. Nothing here waits for a time of day, so something tha
 A 503 means hold on to it and send it again. A 4xx means that the same thing would only be refused again, but for a 401:
 that may be a token that is being changed.
 
-`GET /health` is 200 while the database answers. It also has this look at its own container and the database's, now and then
-(see "What a container takes").
+`GET /health` is 200 while the database answers. Once it has answered, it also has this look at its own container and the
+database's, now and then (see "What a container takes").
 
 The types come from [typestry](https://github.com/court-vision/typestry), as its `metrics` document. Change a message in
 `internal/contract`, and typestry's README says how it travels.

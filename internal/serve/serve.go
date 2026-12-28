@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ const (
 	saveTime = 15 * time.Second
 	jobTime  = 75 * time.Second // the morning's email may wait for the notification service
 	pingTime = 3 * time.Second
+	lookTime = 5 * time.Second // less than a stop waits for
 )
 
 // What a sender is told to do. A sender starts out with the same, for when it can't ask.
@@ -54,7 +56,7 @@ type Server struct {
 	Outage *Outage
 	// Changed is called when an alert opened or closed.
 	Changed func()
-	// Look is called with every health check that went well: they come round by themselves, and nothing here does.
+	// Look is called after every health check that went well: they come round by themselves, and nothing here does.
 	Look  func(context.Context)
 	Token string
 	Log   zerolog.Logger
@@ -194,8 +196,15 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"status":"error","database":"unreachable"}`)
 		return
 	}
+	const well = `{"status":"ok","database":"ok"}`
+	w.Header().Set("Content-Length", strconv.Itoa(len(well))) // so that whoever asked knows that it is all there
+	_, _ = io.WriteString(w, well)
+	_ = http.NewResponseController(w).Flush()
+
+	// They have their answer, and neither wait for this nor end it by going away
+	ctx, done := context.WithTimeout(context.WithoutCancel(r.Context()), lookTime)
+	defer done()
 	s.Look(ctx)
-	_, _ = io.WriteString(w, `{"status":"ok","database":"ok"}`)
 }
 
 func (s *Server) guard(next http.Handler) http.Handler {

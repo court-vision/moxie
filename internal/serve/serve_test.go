@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -206,6 +207,35 @@ func TestHealth(t *testing.T) {
 		if w.Code != c.code || looks != c.looks {
 			t.Errorf("%v: %d, and %d looks", c.err, w.Code, looks)
 		}
+	}
+}
+
+// A look saves to the database, and may have to wait for it.
+func TestAHealthCheckDoesntWaitForTheLook(t *testing.T) {
+	s, _ := server(&fake{}, &phone{})
+	answered, looked := make(chan bool), make(chan error, 1)
+	s.Look = func(ctx context.Context) {
+		<-answered
+		looked <- ctx.Err()
+	}
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	client := &http.Client{Timeout: 5 * time.Second}
+	res, err := client.Get(srv.URL + "/health")
+	if err == nil {
+		var said []byte
+		if said, err = io.ReadAll(res.Body); string(said) != `{"status":"ok","database":"ok"}` {
+			t.Errorf("%d %s", res.StatusCode, said)
+		}
+		_ = res.Body.Close()
+	}
+	client.CloseIdleConnections() // whoever asked is gone
+	close(answered)
+	if err != nil {
+		t.Error(err)
+	}
+	if err := <-looked; err != nil {
+		t.Errorf("the look ended with who asked: %v", err)
 	}
 }
 

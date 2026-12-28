@@ -8,6 +8,8 @@ import threading
 import time
 import uuid
 from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 import pytest
@@ -344,6 +346,19 @@ def test_before_the_start_nothing_is_kept():
     client = Client()
     client.add(point("failed"))
     assert not client._queue and client._thread is None
+
+
+def test_a_look_that_had_to_wait_goes_by_the_time_it_is_then(tmp_path: Path):
+    """Or one from before a boundary of five minutes would undo the one from after it, which was faster."""
+    came = datetime(2026, 12, 28, 12, 4, 59, tzinfo=timezone.utc)
+    times = [came, came + timedelta(seconds=2)]
+    (tmp_path / "sys/fs/cgroup").mkdir(parents=True)
+    (tmp_path / "sys/fs/cgroup/cpu.stat").write_text("usage_usec 1000000\n")
+    module._client.start("backend", Proxy())
+    one = container.Container(tmp_path, lambda: times.pop(0))
+    one.look()
+    module._client.stop(5)
+    assert one._took and one._took.at == came + timedelta(seconds=2)
 
 
 def test_a_forked_process_starts_from_nothing():
