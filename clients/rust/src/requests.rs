@@ -32,8 +32,9 @@ const LEFT: u16 = 499;
 ///
 /// A status under 400 is ok, one under 500 is a normal no, and any other is a failure, as a panic is and a body that breaks
 /// off. A caller who left before there was an answer is a no with status 499. Left out are a path or a method that no route is
-/// for, HEAD and OPTIONS, and what only asks whether the service is up: /health, /ping and /. An event stream is timed until it
-/// starts, since how long it stays open says nothing of how fast it was.
+/// for, HEAD and OPTIONS, and what only asks whether the service is up: /health, /ping and /. With them goes every answer 405,
+/// since axum's to a wrong method can't be told from a handler's own. An event stream is timed until its first byte, since how
+/// long it stays open says nothing of how fast it was.
 pub fn requests<S: Clone + Send + Sync + 'static>(routes: Router<S>) -> Router<S> {
     crate::declare(&REQUESTS);
     routes.layer(middleware::from_fn(time))
@@ -44,17 +45,18 @@ async fn time(request: Request, next: Next) -> Response {
         return next.run(request).await;
     };
     let response = next.run(request).await;
-    let status = response.status();
-    if status == StatusCode::METHOD_NOT_ALLOWED {
-        timed.route = None; // no route is for it, and a method can be any word
+    if response.status() == StatusCode::METHOD_NOT_ALLOWED {
+        timed.route = None; // no route is for it, and axum's own answer to that can't be told from a handler's
         return response;
     }
-    timed.status = Some(status.as_u16());
+    let status = response.status().as_u16();
     let kind = response.headers().get(header::CONTENT_TYPE).map(|kind| kind.as_bytes());
-    if status.as_u16() < 400 && kind.is_some_and(|kind| kind.starts_with(b"text/event-stream")) {
-        return response; // which tells of it now
-    }
-    response.map(|body| Body::new(Answer { body, timed }))
+    let stream = status < 400 && kind.is_some_and(|kind| kind.starts_with(b"text/event-stream"));
+    response.map(|body| {
+        let starts = (stream && !body.is_end_stream()).then_some(status);
+        timed.status = if starts.is_some() { None } else { Some(status) };
+        Body::new(Answer { body, timed: Some(timed), starts })
+    })
 }
 
 /// A request that is being answered. It is told of when it is dropped, which every end comes to: the last byte has gone, the
@@ -105,10 +107,12 @@ impl Drop for Timed {
     }
 }
 
-/// An answer's body, which keeps its request's time until it has all gone.
+/// An answer's body, which keeps its request's time until it has all gone, or until an event stream's first byte.
 struct Answer {
     body: Body,
-    timed: Timed,
+    timed: Option<Timed>,
+    /// The status of an event stream that has yet to start.
+    starts: Option<u16>,
 }
 
 impl HttpBody for Answer {
@@ -117,8 +121,16 @@ impl HttpBody for Answer {
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
         let frame = Pin::new(&mut self.body).poll_frame(cx);
-        if let Poll::Ready(Some(Err(_))) = &frame {
-            self.timed.status = Some(500);
+        let status = match &frame {
+            Poll::Ready(Some(Err(_))) => Some(500),
+            Poll::Ready(_) => self.starts,
+            Poll::Pending => None,
+        };
+        if let (Some(status), Some(timed)) = (status, &mut self.timed) {
+            timed.status = Some(status);
+            if self.starts.take().is_some() {
+                self.timed = None; // which tells of it now
+            }
         }
         frame
     }

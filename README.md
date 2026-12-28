@@ -170,8 +170,9 @@ let heard = metrics_client::recording();                // in a test
 ```
 
 A declaration that this service wouldn't take doesn't compile. `start` is told of each one, since nothing else in Rust knows
-of a `static` before it is used. The feature `axum` is what times an axum server's requests. `src/messages.rs` is written by
-`generate-messages.sh` from this service's own contract, so a change to the contract needs it run again, which CI says.
+of a `static` before it is used. The feature `axum` is what times an axum server's requests. It leaves out every answer 405:
+axum's own to a wrong method can't be told from a handler's. `src/messages.rs` is written by `generate-messages.sh` from this
+service's own contract, so a change to the contract needs it run again, which CI says.
 
 It speaks plain HTTP: this service is on a private network.
 

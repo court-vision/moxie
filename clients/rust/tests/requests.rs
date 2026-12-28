@@ -4,10 +4,11 @@
 
 use std::convert::Infallible;
 use std::io;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, HttpBody, to_bytes};
-use axum::http::Request;
+use axum::http::{Request, header};
 use axum::routing::{any, get};
 use metrics_client::{Outcome, Point, recording, requests};
 use tokio_stream::StreamExt;
@@ -64,4 +65,36 @@ async fn a_caller_writes_no_word_of_the_subject() {
     }
     let ok = |subject: &str| (Outcome::Ok, subject.to_string(), "200".to_string());
     assert_eq!(said(&heard.points()), [ok("PUT /any/{id}"), ok("OTHER /any/{id}")]);
+}
+
+#[tokio::test]
+async fn an_event_stream_is_timed_until_its_first_byte() {
+    type Event = Result<&'static str, io::Error>;
+    fn events(first: Event) -> impl axum::response::IntoResponse {
+        let wait = tokio_stream::once(()).then(|_| tokio::time::sleep(Duration::from_millis(30)));
+        let rest = tokio_stream::iter([Ok("data: 2\n\n"), Err(io::Error::other("it broke later"))]);
+        let all = wait.map(|_| None).chain(tokio_stream::iter([Some(first)])).filter_map(|event| event).chain(rest);
+        ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(all))
+    }
+    let app = requests(
+        Router::new()
+            .route("/events", get(|| async { events(Ok("data: 1\n\n")) }))
+            .route("/no-events", get(|| async { events(Err(io::Error::other("it never started"))) })),
+    );
+    let heard = recording();
+    let mut answer = app.clone().oneshot(ask("/events")).await.unwrap().into_body().into_data_stream();
+    assert!(heard.points().is_empty());
+    assert!(answer.next().await.unwrap().is_ok());
+    assert_eq!(said(&heard.points()), [(Outcome::Ok, "GET /events".into(), "200".into())]);
+    assert!(heard.points()[0].value.unwrap() >= 30.0);
+    while answer.next().await.is_some() {}
+    drop(app.clone().oneshot(ask("/events")).await.unwrap()); // the caller leaves before there is one
+    assert!(to_bytes(app.oneshot(ask("/no-events")).await.unwrap().into_body(), 1000).await.is_err());
+    assert_eq!(
+        said(&heard.points())[1..],
+        [
+            (Outcome::Refused, "GET /events".into(), "499".into()),
+            (Outcome::Failed, "GET /no-events".into(), "500".into())
+        ]
+    );
 }
