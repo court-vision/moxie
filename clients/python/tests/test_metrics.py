@@ -36,11 +36,11 @@ def test_a_point():
 
 def test_what_counts_once():
     with recording() as points:
-        for once in ("24 2026-12-28", "24 2026-12-28", "24 2026-12-29", None, None):
+        for once in ("24 2026-12-28", "24 2026-12-28", "24 2026-12-29", None, None, "", ""):
             MOVES.ok(once=once)
         MOVES.refused("full", once="24 2026-12-28")
     first, again, *others = (p["id"] for p in points)
-    assert first == again == "c3b577b4-68f3-567e-946b-df52e64881a0" and len({first, *others}) == 5
+    assert first == again == "c3b577b4-68f3-567e-946b-df52e64881a0" and len({first, *others}) == 7
 
 
 def test_a_check_hands_back_what_it_was_given():

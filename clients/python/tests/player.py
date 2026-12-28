@@ -6,6 +6,7 @@ import json
 import socket
 import sys
 import threading
+import time
 from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
@@ -78,6 +79,8 @@ def _serve() -> int:
     listener = socket.create_server(("127.0.0.1", 0))
     server = uvicorn.Server(uvicorn.Config(app, log_config=None, log_level="critical"))
     threading.Thread(target=server.run, args=([listener],), daemon=True).start()
+    while not server.started:       # a request that comes before then waits, and nobody times that
+        time.sleep(0.005)
     return listener.getsockname()[1]
 
 

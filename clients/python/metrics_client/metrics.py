@@ -97,7 +97,7 @@ class Metric:
         number = _number(value)
         if when.tzinfo is None:
             raise ValueError("`at` has no time zone")
-        made = uuid.uuid4() if once is None else uuid.uuid5(ONCE, f"{self.name} {outcome} {once}")
+        made = uuid.uuid5(ONCE, f"{self.name} {outcome} {once}") if once else uuid.uuid4()
         point: metrics.Point = {"id": str(made), "at": when.isoformat(), "metric": self.name, "outcome": outcome}
         if self.subject and (which := labels.pop(self.subject, None)) is not None:
             point["subject"] = str(which)

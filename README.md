@@ -160,7 +160,8 @@ by itself: `metrics.Requests(mux)` around a Go server's `http.ServeMux`, and in 
 - Its subject is the method and the route's pattern (`GET /v1/players/{player_id}`), its value the time in ms until the last byte
   of the answer, and its label `status`. `at` is when the request came in.
 - Under 400 is `ok`, 400 to 499 is `refused`, and 500 and over is `failed`, as is something that breaks before or halfway through
-  the answer. A caller who left before there was an answer is a 499.
+  the answer. A caller who left before there was an answer is a 499. One break goes unseen in Python: a `BaseHTTPMiddleware`
+  inside `Timed` ends an answer that broke halfway as if it were whole, so that one keeps the status it began with.
 - An event stream is timed until its first byte: how long it stays open says nothing of how fast it was.
 - Left out: `/health`, `/ping` and `/`, `OPTIONS` and `HEAD`, and a path that no route is for.
 
@@ -169,7 +170,8 @@ by itself: `metrics.Requests(mux)` around a Go server's `http.ServeMux`, and in 
 `once` (`metrics.Once` in Go) makes a point's id of its metric, its outcome and a text, so however often it is sent, it is kept
 once: a person who opens the app nine times is one person that day, and nobody can read back who. The day is part of what is
 kept once, by the point's time in UTC, so the same text on two days is two points. The id is the version 5 UUID of
-`<metric> <outcome> <text>` in the namespace `6f0c3b0e-3d0b-5c0a-9a52-6d0d1b7b5a11`, whichever client sends it.
+`<metric> <outcome> <text>` in the namespace `6f0c3b0e-3d0b-5c0a-9a52-6d0d1b7b5a11`, whichever client sends it. An empty text
+is as good as none: each point then counts.
 
 ## Running it
 
