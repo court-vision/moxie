@@ -172,11 +172,11 @@ def test_another_token(proxy: Proxy, players: Callable[[], Player]):
     assert sql("SELECT count(*) FROM ops.metrics WHERE service = 'backend'") == "0"
 
 
-def test_the_proxy_and_its_database_say_what_they_take(proxy: Proxy):
-    """They have no client. A health check has the proxy look at both, and here every start has asked for one."""
-    if sql("SELECT count(contents) FROM ops.hardware_files() WHERE path = '/sys/fs/cgroup/cpu.stat'") == "0":
-        assert not os.environ.get("CI"), "CI's database runs in a container that has it"
+def test_the_proxy_says_what_it_takes(proxy: Proxy):
+    """A health check has it look, and here every start has asked for one. It sends that to itself, as any service does."""
+    if not Path("/sys/fs/cgroup/cpu.stat").exists():
+        assert not os.environ.get("CI"), "CI has it"
         pytest.skip("Linux keeps no such file here")
     proxy.start()
-    assert "postgres MB" in sql("SELECT service || ' ' || unit FROM ops.metrics WHERE name = 'service.memory'")
-    assert float(sql("SELECT value FROM ops.metric_points WHERE service = 'postgres' AND metric = 'service.memory'")) > 1
+    until(lambda: sql("SELECT count(*) FROM ops.metric_points WHERE service = 'moxie' AND metric = 'service.memory'") == "1", "its memory")
+    assert sql("SELECT unit FROM ops.metrics WHERE service = 'moxie' AND name = 'service.memory'") == "MB"

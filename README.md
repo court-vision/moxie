@@ -36,7 +36,6 @@ needs a table of its own.
 | `internal/notify` | Telling people, through the notification service |
 | `internal/jobs` | What comes round by the calendar: the morning's email, and the clean-up |
 | `internal/serve` | The calls, and the notice when nothing can be saved |
-| `internal/own` | How much memory and processor this service and its database take, which have no client to say so |
 | `clients/python`, `clients/go`, `clients/rust` | The client, in each language |
 | `clients/cases` | What every client does: one list of cases for all of them |
 
@@ -64,8 +63,7 @@ Two are for the calendar. Nothing here waits for a time of day, so something tha
 A 503 means hold on to it and send it again. A 4xx means that the same thing would only be refused again, but for a 401:
 that may be a token that is being changed.
 
-`GET /health` is 200 while the database answers. Once it has answered, it also has this look at its own container and the
-database's, now and then (see "What a container takes").
+`GET /health` is 200 while the database answers.
 
 The types come from [typestry](https://github.com/court-vision/typestry), as its `metrics` document. Change a message in
 `internal/contract`, and typestry's README says how it travels.
@@ -212,8 +210,9 @@ Linux keeps about the container it runs in, so nobody needs a key to the host fo
 - A container counts once, however many processes in it have a client.
 - Where Linux keeps no such files, as on a Mac, nothing is measured and nothing is said of it.
 
-This service has no client, so its health check does the same for itself and for `postgres`. It may read none of the database's
-files: the backend's migration has a function that reads the three it needs and takes no argument.
+This service measures nothing that nobody pushed. Its own two come from the Go client in it, which sends them to its own address.
+The database has no client, so the data platform asks it for the same files and pushes `database.memory` and `database.cpu`
+(`metrics_client.container.Container` does the reading).
 
 ### Counting something once
 

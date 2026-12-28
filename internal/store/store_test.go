@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"math"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/court-vision/moxie/clients/go/hardware"
 	"github.com/court-vision/moxie/internal/contract"
 )
 
@@ -552,24 +550,5 @@ func TestOldDaysGo(t *testing.T) {
 	// Nobody can ask for more than that
 	if _, err := s.pool.Exec(t.Context(), `SELECT ops.metric_points_drop(current_date - 29)`); err == nil {
 		t.Error("a day of the last 30 can be dropped")
-	}
-}
-
-func TestTheDatabasesOwnFiles(t *testing.T) {
-	s, _ := open(t)
-	files, err := s.Files(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for path := range files {
-		if !slices.Contains(hardware.Paths, path) {
-			t.Errorf("it reads %s", path)
-		}
-	}
-	if text := files["/proc/meminfo"]; !strings.HasPrefix(text, "MemTotal:") {
-		t.Errorf("the database is on Linux, and this is what it says of its memory: %q", text)
-	}
-	if _, err := s.pool.Exec(t.Context(), `SELECT pg_read_file('/proc/meminfo')`); err == nil {
-		t.Error("the role can read any file")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,10 +18,9 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/court-vision/moxie/clients/go/hardware"
+	"github.com/court-vision/moxie/clients/go/metrics"
 	"github.com/court-vision/moxie/internal/jobs"
 	"github.com/court-vision/moxie/internal/notify"
-	"github.com/court-vision/moxie/internal/own"
 	"github.com/court-vision/moxie/internal/serve"
 	"github.com/court-vision/moxie/internal/store"
 )
@@ -118,11 +118,9 @@ func run(cfg config) error {
 		log.Warn().Msg("alerts are kept and sent to nobody: NOTIFIER_URL or ALERT_USER_IDS is not set")
 	}
 	teller := &notify.Teller{Alerts: db, Sender: sender, Owners: cfg.owners, Page: cfg.page, Log: log, Waits: notify.DefaultWaits}
-	measured := &own.Hardware{Store: db, Files: hardware.Under("/"), Log: log, Now: time.Now}
 	server := &serve.Server{
 		Store: db, Token: cfg.token, Log: log,
 		Changed: func() { teller.Wake(stopped) },
-		Look:    measured.Look,
 		Jobs:    jobs.Jobs{Store: db, Sender: sender, Owners: cfg.owners, Page: cfg.page, Log: log, Now: time.Now},
 		Outage:  &serve.Outage{Sender: sender, Owners: cfg.owners, Page: cfg.page, Log: log, After: 45 * time.Second, Now: time.Now},
 	}
@@ -135,12 +133,16 @@ func run(cfg config) error {
 	ended := make(chan error, 1)
 	go func() { ended <- srv.ListenAndServe() }()
 	log.Info().Str("port", cfg.port).Int("owners", len(cfg.owners)).Msg("moxie starting")
+	// What it measures of itself comes in like anybody's
+	metrics.Start(metrics.Settings{
+		Service: "moxie", URL: "http://127.0.0.1:" + cfg.port, Token: cfg.token, Log: slog.New(zerolog.NewSlogHandler(log))})
 	select {
 	case err := <-ended:
 		stop() // the teller lets go of its connection, which closing the database waits for
 		return err
 	case <-stopped.Done():
 	}
+	metrics.Stop(2 * time.Second) // while there is still somebody to take it
 	// The batches that are being saved get to finish. What isn't told yet is told by the next build.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

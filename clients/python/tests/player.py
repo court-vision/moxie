@@ -9,7 +9,6 @@ import threading
 import time
 from collections.abc import AsyncIterator
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -111,7 +110,7 @@ def play(o: dict[str, Any]) -> dict[str, Any]:
             return {"so": _made[o["name"]](o["so"], saw=o.get("value"), why=o.get("why"), **_more(o))}
         case "container":
             at = datetime.fromisoformat(o["at"])
-            container._own.root, container._own.now = Path(o["root"]), lambda: at
+            container._own.read, container._own.now = container.files(o["root"]), lambda: at
         case "hardware":
             metrics_client.hardware()
         case "serve":

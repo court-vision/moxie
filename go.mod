@@ -23,5 +23,5 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 )
 
-// Of the client it uses the package hardware, as it is here
+// Its own client, as it is here
 replace github.com/court-vision/moxie/clients/go => ./clients/go

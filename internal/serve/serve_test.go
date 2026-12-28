@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -71,7 +70,7 @@ func (p *phone) keys() string {
 
 func server(f *fake, p *phone) (*Server, *int) {
 	changed := new(int)
-	return &Server{Store: f, Token: "secret", Log: zerolog.Nop(), Changed: func() { *changed++ }, Look: func(context.Context) {},
+	return &Server{Store: f, Token: "secret", Log: zerolog.Nop(), Changed: func() { *changed++ },
 		Outage: &Outage{Sender: p, Owners: []int{11}, Log: zerolog.Nop(), After: 45 * time.Second, Now: time.Now}}, changed
 }
 
@@ -196,46 +195,15 @@ func TestTheJobs(t *testing.T) {
 
 func TestHealth(t *testing.T) {
 	for _, c := range []struct {
-		err         error
-		code, looks int
-	}{{nil, 200, 1}, {errors.New("down"), 503, 0}} {
+		err  error
+		code int
+	}{{nil, 200}, {errors.New("down"), 503}} {
 		s, _ := server(&fake{err: c.err}, &phone{})
-		looks := 0
-		s.Look = func(context.Context) { looks++ }
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
-		if w.Code != c.code || looks != c.looks {
-			t.Errorf("%v: %d, and %d looks", c.err, w.Code, looks)
+		if w.Code != c.code {
+			t.Errorf("%v: %d", c.err, w.Code)
 		}
-	}
-}
-
-// A look saves to the database, and may have to wait for it.
-func TestAHealthCheckDoesntWaitForTheLook(t *testing.T) {
-	s, _ := server(&fake{}, &phone{})
-	answered, looked := make(chan bool), make(chan error, 1)
-	s.Look = func(ctx context.Context) {
-		<-answered
-		looked <- ctx.Err()
-	}
-	srv := httptest.NewServer(s.Handler())
-	defer srv.Close()
-	client := &http.Client{Timeout: 5 * time.Second}
-	res, err := client.Get(srv.URL + "/health")
-	if err == nil {
-		var said []byte
-		if said, err = io.ReadAll(res.Body); string(said) != `{"status":"ok","database":"ok"}` {
-			t.Errorf("%d %s", res.StatusCode, said)
-		}
-		_ = res.Body.Close()
-	}
-	client.CloseIdleConnections() // whoever asked is gone
-	close(answered)
-	if err != nil {
-		t.Error(err)
-	}
-	if err := <-looked; err != nil {
-		t.Errorf("the look ended with who asked: %v", err)
 	}
 }
 

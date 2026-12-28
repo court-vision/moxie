@@ -355,10 +355,10 @@ def test_a_look_that_had_to_wait_goes_by_the_time_it_is_then(tmp_path: Path):
     (tmp_path / "sys/fs/cgroup").mkdir(parents=True)
     (tmp_path / "sys/fs/cgroup/cpu.stat").write_text("usage_usec 1000000\n")
     module._client.start("backend", Proxy())
-    one = container.Container(tmp_path, lambda: times.pop(0))
-    one.look()
+    one = container.Container(container.files(str(tmp_path)), lambda: times.pop(0))
+    seen = one.look()
     module._client.stop(5)
-    assert one._took and one._took.at == came + timedelta(seconds=2)
+    assert seen and seen.at == came + timedelta(seconds=2)
 
 
 def test_a_forked_process_starts_from_nothing():
