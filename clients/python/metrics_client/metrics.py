@@ -10,6 +10,7 @@ import re
 import uuid
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 from typestry import metrics
@@ -100,8 +101,8 @@ class Metric:
         made = uuid.uuid5(ONCE, f"{self.name} {outcome} {once}") if once else uuid.uuid4()
         point: metrics.Point = {"id": str(made), "at": when.isoformat(), "metric": self.name, "outcome": outcome}
         if self.subject and (which := labels.pop(self.subject, None)) is not None:
-            point["subject"] = str(which)
-        if said := {name: str(label) for name, label in labels.items() if label is not None}:
+            point["subject"] = _text(which)
+        if said := {name: _text(label) for name, label in labels.items() if label is not None}:
             point["labels"] = said
         if why:
             point["why"] = why
@@ -154,6 +155,19 @@ def _number(value: Any) -> Optional[float]:
     except Exception:  # whatever it is, it isn't one
         return None
     return number if math.isfinite(number) else None
+
+
+def _text(label: Any) -> str:
+    """A label as every language's client writes it: `true` and `2`, where Python has `True` and `2.0`."""
+    if isinstance(label, bool):
+        return "true" if label else "false"
+    text = str(label)
+    if isinstance(label, float) and math.isfinite(label):
+        try:
+            return f"{Decimal(text):f}".removesuffix(".0")
+        except InvalidOperation:    # a kind of float that has words of its own, such as an enum's
+            pass
+    return text
 
 
 def _plain(detail: Any) -> Any:

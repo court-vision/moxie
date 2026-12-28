@@ -218,7 +218,7 @@ func insert(ctx context.Context, tx pgx.Tx, service string, points []contract.Po
 		            $10::text[], $11::text[], $12::text[])
 		     AS p (day, id, at, metric, subject, outcome, value, stands_for, labels, why, detail)
 		ON CONFLICT DO NOTHING
-		RETURNING id::text`,
+		RETURNING to_char(day, 'YYYY-MM-DD') || ' ' || id`,
 		service, days, ids, ats, metrics, subjects, outcomes, values, stands, labels, whys, details)
 	if err != nil {
 		return nil, err
@@ -227,15 +227,15 @@ func insert(ctx context.Context, tx pgx.Tx, service string, points []contract.Po
 	if err != nil {
 		return nil, err
 	}
-	// A batch may hold a point twice, and then one of the two is saved
+	// A batch may hold a point twice, and then one of the two is saved. Of what counts once a day, two days have the same id
 	left := make(map[string]bool, len(saved))
-	for _, id := range saved {
-		left[id] = true
+	for _, one := range saved {
+		left[one] = true
 	}
 	fresh := make([]contract.Point, 0, len(saved))
 	for i, p := range points {
-		if left[ids[i]] {
-			delete(left, ids[i])
+		if one := days[i] + " " + ids[i]; left[one] {
+			delete(left, one)
 			fresh = append(fresh, p)
 		}
 	}

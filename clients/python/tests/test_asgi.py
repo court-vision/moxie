@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import nullcontext
 from typing import Any
 
 import httpx
@@ -146,8 +147,8 @@ def test_an_open_stream_is_told_of_at_its_first_event():
     async def stays(scope: Any, receive: Any, send: Any) -> None:
         scope["route"] = type("Route", (), {"path": "/stays"})
         await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/event-stream")]})
-        for more in (True, True, False):
-            await send({"type": "http.response.body", "body": b"data: 1\n\n", "more_body": more})
+        for body, more in ((b"", True), (b"data: 1\n\n", True), (b"data: 2\n\n", True), (b"", False)):
+            await send({"type": "http.response.body", "body": body, "more_body": more})
             seen.append(len(points))
 
     async def send(message: Any) -> None: ...
@@ -155,7 +156,7 @@ def test_an_open_stream_is_told_of_at_its_first_event():
     seen: list[int] = []
     with recording() as points:
         asyncio.run(Timed(stays)({"type": "http", "method": "GET", "path": "/stays"}, receive, send))     # pyright: ignore[reportArgumentType]
-    assert seen == [1, 1, 1] and len(points) == 1
+    assert seen == [0, 1, 1, 1] and len(points) == 1
 
 
 def test_a_caller_who_was_gone_before_the_answer():
@@ -171,6 +172,37 @@ def test_a_caller_who_was_gone_before_the_answer():
     with recording() as points:
         asyncio.run(Timed(slow)({"type": "http", "method": "GET", "path": "/slow"}, receive, send))     # pyright: ignore[reportArgumentType]
     assert [(p["outcome"], p.get("labels")) for p in points] == [("refused", {"status": "499"})]
+
+
+@pytest.mark.parametrize("breaks", [False, True])
+def test_a_caller_who_was_gone_and_got_no_answer(breaks: bool):
+    async def gives_up(scope: Any, receive: Any, send: Any) -> None:
+        scope["route"] = type("Route", (), {"path": "/upload"})
+        assert (await receive())["type"] == "http.disconnect"
+        if breaks:
+            raise RuntimeError("the caller left")       # as Starlette's request.body() does
+
+    async def send(message: Any) -> None: ...
+    async def receive() -> Any:
+        return {"type": "http.disconnect"}
+    with recording() as points, pytest.raises(RuntimeError) if breaks else nullcontext():
+        asyncio.run(Timed(gives_up)({"type": "http", "method": "PUT", "path": "/upload"}, receive, send))     # pyright: ignore[reportArgumentType]
+    assert [(p["outcome"], p.get("labels")) for p in points] == [("refused", {"status": "499"})]
+
+
+def test_a_push_isnt_the_answer_and_a_caller_writes_no_word_of_the_subject():
+    async def pushes(scope: Any, receive: Any, send: Any) -> None:
+        scope["route"] = type("Route", (), {"path": "/any/{id}"})
+        await send({"type": "http.response.push", "path": "/style.css", "headers": []})
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"done"})
+
+    async def send(message: Any) -> None: ...
+    async def receive() -> Any: ...
+    with recording() as points:
+        for method in ("PUT", "SOMEBODY"):
+            asyncio.run(Timed(pushes)({"type": "http", "method": method, "path": "/any/7"}, receive, send))     # pyright: ignore[reportArgumentType]
+    assert [(p.get("subject"), p["outcome"]) for p in points] == [("PUT /any/{id}", "ok"), ("OTHER /any/{id}", "ok")]
 
 
 def test_it_is_the_same_metric_in_every_service():

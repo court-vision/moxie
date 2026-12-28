@@ -2,6 +2,7 @@ package metrics_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -20,6 +21,10 @@ type broken struct{}
 
 func (broken) String() string               { panic("broken") }
 func (broken) MarshalJSON() ([]byte, error) { panic("broken") }
+
+type celsius float64
+
+func (c celsius) Format(f fmt.State, _ rune) { _, _ = fmt.Fprintf(f, "%.1f C", float64(c)) }
 
 func recorded(t *testing.T, does func()) []metrics.Point {
 	t.Helper()
@@ -54,14 +59,15 @@ func TestLabels(t *testing.T) {
 	at := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
 	p := recorded(t, func() {
 		moves.OK(metrics.Label("a", &team), metrics.Label("b", none), metrics.Label("c", nil), metrics.Label("d", metrics.Critical),
-			metrics.Label("e", &at), metrics.Label("f", true))
+			metrics.Label("e", &at), metrics.Label("f", true), metrics.Label("g", celsius(23.5)))
 	})[0]
-	for name, want := range map[string]string{"a": "25", "d": "critical", "e": "2026-12-28 00:00:00 +0000 UTC", "f": "true"} {
+	for name, want := range map[string]string{"a": "25", "d": "critical", "e": "2026-12-28 00:00:00 +0000 UTC", "f": "true",
+		"g": "23.5 C"} {
 		if p.Labels[name] != want {
 			t.Errorf("%s is %q, not %q", name, p.Labels[name], want)
 		}
 	}
-	if len(p.Labels) != 4 {
+	if len(p.Labels) != 5 {
 		t.Errorf("%v", p.Labels)
 	}
 }

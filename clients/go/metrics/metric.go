@@ -195,7 +195,7 @@ func Label(name string, value any) More {
 func plain(value any) (string, bool) {
 	v := reflect.ValueOf(value)
 	for v.Kind() == reflect.Pointer && !v.IsNil() {
-		if _, says := v.Interface().(fmt.Stringer); says {
+		if hasWords(v.Interface()) {
 			break
 		}
 		v = v.Elem()
@@ -203,7 +203,19 @@ func plain(value any) (string, bool) {
 	if !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
 		return "", false
 	}
+	if v.CanFloat() && !hasWords(v.Interface()) {
+		return strconv.FormatFloat(v.Float(), 'f', -1, v.Type().Bits()), true // as the other clients have it, and not 1e+06
+	}
 	return fmt.Sprint(v.Interface()), true
+}
+
+// hasWords says whether a value writes itself.
+func hasWords(value any) bool {
+	switch value.(type) {
+	case fmt.Formatter, fmt.Stringer, error:
+		return true
+	}
+	return false
 }
 
 // Detail is anything that helps to look into it. Nothing reads it, and it holds ids, never names.

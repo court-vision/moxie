@@ -29,6 +29,7 @@ REQUESTS = metric("api.request", "A request that a service answered", subject="r
 
 QUIET = frozenset({"/", "/health", "/ping"})
 LEFT = 499      # nginx's word for a caller who left before there was an answer
+METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "CONNECT", "TRACE"})
 
 type Scope = MutableMapping[str, Any]
 type Message = MutableMapping[str, Any]
@@ -38,8 +39,10 @@ type App = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 
 def answered(method: str, route: str, status: int, ms: float, *, at: datetime, detail: Any = None, **labels: Any) -> None:
-    """One request, by the route's pattern and never by its address, which can hold an id. `at` is when it came in."""
-    said: dict[str, Any] = {"value": ms, "at": at, "detail": detail, "route": f"{method} {route}", "status": status, **labels}
+    """One request, by the route's pattern and never by its address, which can hold an id. `at` is when it came in. A route for
+    any method takes any word a caller sends, and a subject isn't for callers to write: what isn't HTTP's own is `OTHER`."""
+    route = f"{method if method in METHODS else 'OTHER'} {route}"
+    said: dict[str, Any] = {"value": ms, "at": at, "detail": detail, "route": route, "status": status, **labels}
     if status < 400:
         REQUESTS.ok(**said)
     elif status < 500:
@@ -50,7 +53,10 @@ def answered(method: str, route: str, status: int, ms: float, *, at: datetime, d
 
 class Timed:
     """ASGI middleware that times every request. Add it last, so that it times all the others too. `quiet` is what it leaves
-    out, by the path or by the route's pattern: a service that answers every unknown path with a page names that one here."""
+    out, by the path or by the route's pattern: a service that answers every unknown path with a page names that one here.
+
+    The routes of an app that is mounted in another go by their own pattern, without the path it is mounted at: Starlette
+    leaves no more than that. A router that is included has its prefix."""
 
     def __init__(self, app: App, *, quiet: Collection[str] = QUIET) -> None:
         self._app = app
@@ -84,7 +90,7 @@ class Timed:
                 status = LEFT if gone else message["status"]
                 streams = any(name.lower() == b"content-type" and value.startswith(b"text/event-stream")
                               for name, value in message.get("headers", ()))
-            elif streams or not message.get("more_body"):
+            elif message["type"] == "http.response.body" and (not message.get("more_body") or (streams and message.get("body"))):
                 tell(status or 500)
 
         try:
@@ -92,10 +98,10 @@ class Timed:
         except asyncio.CancelledError:
             tell(status or LEFT)
             raise
-        except Exception:
-            tell(500)                   # also when it broke halfway through an answer that began well
+        except Exception:               # also when it broke halfway through an answer that began well
+            tell(LEFT if gone and not status else 500)
             raise
-        tell(status or 500)
+        tell(status or (LEFT if gone else 500))
 
 
 def route_of(scope: Scope) -> Optional[str]:

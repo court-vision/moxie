@@ -116,7 +116,7 @@ func (a *answer) tell() {
 	case "/health", "/ping", "/", "/{$}":
 		return
 	}
-	more := []More{On(a.r.Method + " " + route), At(a.began), Took(time.Since(a.began)), Label("status", a.status)}
+	more := []More{On(method(a.r) + " " + route), At(a.began), Took(time.Since(a.began)), Label("status", a.status)}
 	switch why := fmt.Sprintf("answered %d", a.status); {
 	case a.status < 400:
 		requests().OK(more...)
@@ -125,4 +125,14 @@ func (a *answer) tell() {
 	default:
 		requests().Failed(why, more...)
 	}
+}
+
+// method is the request's own, unless it isn't one of HTTP's: a route without a method takes any word a caller sends, and a
+// subject isn't for callers to write.
+func method(r *http.Request) string {
+	switch r.Method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodConnect, http.MethodTrace:
+		return r.Method
+	}
+	return "OTHER"
 }
