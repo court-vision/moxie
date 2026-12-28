@@ -46,11 +46,19 @@ func (Level) Schema(r huma.Registry) *huma.Schema {
 // RuleKind is what a rule looks for.
 type RuleKind string
 
-const InARow RuleKind = "in_a_row"
+const (
+	InARow RuleKind = "in_a_row"
+	Often  RuleKind = "often"
+	Over   RuleKind = "over"
+	Silent RuleKind = "silent"
+)
 
 func (RuleKind) Schema(r huma.Registry) *huma.Schema {
 	return words(r, "RuleKind", "What a rule looks for.", [][2]string{
 		{"in_a_row", "So many failures one after another, with nothing that went well in between."},
+		{"often", "So many failures among the last ones, whatever went well in between. It is over once there are half as many."},
+		{"over", "So many of the last ones that went well had a value over a limit: it works, and it is slow. It is over once there are half as many."},
+		{"silent", "Nothing for so many hours, not even a failure: it no longer runs. The next one ends it."},
 	})
 }
 
@@ -94,9 +102,12 @@ type PointsTaken struct {
 // Rule says when a metric is a problem, and what to do about it.
 type Rule struct {
 	Kind     RuleKind `json:"kind"`
-	Count    int      `json:"count" minimum:"1" maximum:"100" doc:"How many in a row."`
-	Across   string   `json:"across,omitempty" maxLength:"64" doc:"A label. The failures then have to come from so many different ones of it, whatever their subject. Left out, each subject is looked at by itself."`
-	Subjects []string `json:"subjects,omitempty" maxItems:"200" doc:"Which subjects it is for. A rule that names none is for every subject that no other rule of the metric names. A metric with a rule that goes across a label names none."`
+	Count    int      `json:"count" minimum:"1" maximum:"100" doc:"How many make a problem: in a row, or for often and over among the last ones. 1 for silent."`
+	Of       int      `json:"of,omitempty" minimum:"1" maximum:"500" doc:"For often and over: how many of the last ones are looked at, a week back at most. One that was refused isn't among them."`
+	Limit    *float64 `json:"limit,omitempty" doc:"For over: the most that a value should be, in the metric's unit."`
+	Hours    int      `json:"hours,omitempty" minimum:"1" maximum:"336" doc:"For silent: how long nothing may come."`
+	Across   string   `json:"across,omitempty" maxLength:"64" doc:"For in_a_row: a label. The failures then have to come from so many different ones of it, whatever their subject. Left out, each subject is looked at by itself."`
+	Subjects []string `json:"subjects,omitempty" maxItems:"200" doc:"Which subjects it is for. A rule that names none is for every subject that no other rule of its kind names, and one for silence that names none is for all of them together. A metric with a rule that goes across a label has no other in_a_row that names any."`
 	Level    Level    `json:"level"`
 	Title    string   `json:"title" minLength:"1" maxLength:"120" doc:"What is wrong, in a few words."`
 	Do       string   `json:"do" minLength:"1" maxLength:"500" doc:"What to do about it. An alert that can't say so is noise."`
@@ -130,12 +141,14 @@ type Job string
 const (
 	Morning Job = "metrics-morning"
 	CleanUp Job = "metrics-clean-up"
+	Silence Job = "metrics-silence"
 )
 
 func (Job) Schema(r huma.Registry) *huma.Schema {
 	return words(r, "Job", "Work that comes round by the calendar.", [][2]string{
 		{"metrics-morning", "One email with the warnings that nobody has heard of yet. None when there are none."},
 		{"metrics-clean-up", "The points of the days that are too long ago go. The daily totals stay."},
+		{"metrics-silence", "Something may have been silent for too long: it is due when the first one can be. Not among the timers while no metric has a rule for that."},
 	})
 }
 

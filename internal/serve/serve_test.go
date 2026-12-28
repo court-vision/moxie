@@ -146,6 +146,30 @@ func TestWhatIsRefused(t *testing.T) {
 	}
 }
 
+func TestEachKindOfRule(t *testing.T) {
+	said := func(rule string) int {
+		s, _ := server(&fake{}, &phone{})
+		return ask(s, "/v1/metrics", `{"service": "a", "metrics": [{"name": "m", "about": "x", "rules": [{"level": "warning", "title": "t", "do": "d", `+
+			rule+`}]}]}`, "secret", false).Code
+	}
+	for rule, code := range map[string]int{
+		`"kind": "in_a_row", "count": 3`:                           200,
+		`"kind": "often", "count": 10, "of": 50`:                   200,
+		`"kind": "over", "count": 10, "of": 50, "limit": 0.5`:      200,
+		`"kind": "silent", "count": 1, "hours": 26`:                200,
+		`"kind": "often", "count": 10`:                             422,
+		`"kind": "over", "count": 10, "of": 50`:                    422,
+		`"kind": "silent", "count": 1`:                             422,
+		`"kind": "silent", "count": 1, "hours": 400`:               422,
+		`"kind": "often", "count": 10, "of": 50, "across": "team"`: 422,
+		`"kind": "loud", "count": 1`:                               422,
+	} {
+		if got := said(rule); got != code {
+			t.Errorf("%s: %d", rule, got)
+		}
+	}
+}
+
 func TestABombStaysPacked(t *testing.T) {
 	s, _ := server(&fake{}, &phone{})
 	if w := ask(s, "/v1/points", `{"service": "`+strings.Repeat("a", maxBody+1)+`"}`, "secret", true); w.Code != 413 {
@@ -166,8 +190,8 @@ func TestASaveThatFails(t *testing.T) {
 
 type calendar struct{ err error }
 
-func (c calendar) Timers() []contract.Timer {
-	return []contract.Timer{{Job: contract.Morning, DueAt: due}}
+func (c calendar) Timers(context.Context) ([]contract.Timer, error) {
+	return []contract.Timer{{Job: contract.Morning, DueAt: due}}, c.err
 }
 func (c calendar) Run(_ context.Context, job contract.Job) (contract.JobDone, error) {
 	return contract.JobDone{Did: string(job) + " ran", DueAt: due}, c.err
@@ -185,8 +209,10 @@ func TestTheJobs(t *testing.T) {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
 	s.Jobs = calendar{errors.New("postgres://secret")}
-	if w := ask(s, "/v1/jobs/metrics-morning", `{}`, "secret", false); w.Code != 503 || strings.Contains(w.Body.String(), "secret") {
-		t.Errorf("one to ask again: %d %s", w.Code, w.Body)
+	for _, path := range []string{"/v1/jobs/metrics-morning", "/v1/timers"} {
+		if w := ask(s, path, `{}`, "secret", false); w.Code != 503 || strings.Contains(w.Body.String(), "secret") {
+			t.Errorf("one to ask again: %d %s", w.Code, w.Body)
+		}
 	}
 	if w := ask(s, "/v1/jobs/metrics-morning", `{}`, "", false); w.Code != 401 {
 		t.Errorf("without a token: %d", w.Code)

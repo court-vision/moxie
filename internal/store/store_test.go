@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -342,6 +343,92 @@ func TestWhenAnAlertOpens(t *testing.T) {
 				t.Errorf("since %s, not %s", at, points[c.since].At)
 			}
 		})
+	}
+}
+
+// The rules about the last ones, a batch at a time: "x" failed, "." went well at once, "s" went well and was slow, "r" was refused.
+// After each batch: whether the alert is open.
+func TestTheLastOnes(t *testing.T) {
+	limit := 5000.0
+	often := contract.Rule{Kind: contract.Often, Count: 4, Of: 10, Level: contract.Critical, Title: "Moves often fail", Do: "Look."}
+	over := contract.Rule{Kind: contract.Over, Count: 4, Of: 10, Limit: &limit, Level: contract.Critical, Title: "Moves are slow", Do: "Look."}
+	for _, c := range []struct {
+		name     string
+		rule     contract.Rule
+		batches  []string
+		open     []bool
+		failures int
+		why      string
+	}{
+		{"never two in a row", often, []string{".x.x.x", "..x"}, []bool{false, true}, 4, "4 of the last 9 failed, the newest of them with: a timeout"},
+		{"spread further than it looks", often, []string{"x...x...x...x"}, []bool{false}, 0, ""},
+		{"a refusal isn't one of the last", often, []string{"x.x.rrrrrrrrrrx.x"}, []bool{true}, 4, "4 of the last 7 failed, the newest of them with: a timeout"},
+		{"more of them are counted", often, []string{"xxxx", "x", ".x"}, []bool{true, true, true}, 6, "6 of the last 7 failed, the newest of them with: a timeout"},
+		{"over only once there are half as many", often, []string{"xxxx", ".......", "."}, []bool{true, true, false}, 4, "4 of the last 4 failed, the newest of them with: a timeout"},
+		{"slow ones aren't failures", often, []string{"ssssssss"}, []bool{false}, 0, ""},
+		{"slow", over, []string{"s.s.s", ".s"}, []bool{false, true}, 4, "4 of the last 7 were over 5000 ms, the newest of them at 8210 ms"},
+		{"failures aren't slow", over, []string{"xxxxxxxx", "sss"}, []bool{false, false}, 0, ""},
+		{"quick again", over, []string{"ssss", "......", "xx", "..", "s"}, []bool{true, true, true, false, false}, 4, "4 of the last 4 were over 5000 ms, the newest of them at 8210 ms"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, db := open(t)
+			s.mustSay(t, contract.Metric{Name: "m", About: "a thing", Unit: "ms", Rules: []contract.Rule{c.rule}})
+			at := now().Add(-time.Hour)
+			before := false
+			for i, row := range c.batches {
+				var points []contract.Point
+				for _, letter := range row {
+					at = at.Add(time.Second)
+					quick, slow := 5000.0, 8210.0
+					p := point("m", "a", contract.OK, at)
+					p.Value = &quick
+					switch letter {
+					case 'x':
+						p.Outcome, p.Why = contract.Failed, "a timeout"
+						p.Value = &slow
+					case 'r':
+						p.Outcome = contract.Refused
+					case 's':
+						p.Value = &slow
+					}
+					points = append(points, p, point("m", "another subject", contract.OK, at))
+				}
+				took := s.mustTake(t, points...)
+				open := one[bool](t, db, `SELECT EXISTS (SELECT 1 FROM ops.alerts WHERE closed_at IS NULL)`)
+				if open != c.open[i] || took.Changed != (open != before) {
+					t.Fatalf("after %q: open %v, changed %v", row, open, took.Changed)
+				}
+				before = open
+			}
+			if c.why == "" {
+				return
+			}
+			if got := one[string](t, db, `SELECT concat_ws('|', failures, why, subject) FROM ops.alerts`); got != fmt.Sprintf("%d|%s|a", c.failures, c.why) {
+				t.Errorf("it says %s", got)
+			}
+			found, err := s.Untold(t.Context())
+			if err != nil || len(found) != 1 || found[0].Kind != c.rule.Kind {
+				t.Errorf("%v %+v", err, found)
+			}
+		})
+	}
+}
+
+func TestWhatIsLongAgoIsntOneOfTheLast(t *testing.T) {
+	s, db := open(t)
+	s.mustSay(t, contract.Metric{Name: "m", About: "a thing", Rules: []contract.Rule{
+		{Kind: contract.Often, Count: 2, Of: 10, Level: contract.Warning, Title: "t", Do: "d"}}})
+	at := now()
+	s.mustTake(t, point("m", "", contract.Failed, at.Add(-lookBack+time.Minute)))
+	s.now = func() time.Time { return at.Add(2 * time.Minute) }
+	if s.mustTake(t, point("m", "", contract.Failed, at)).Changed {
+		t.Error("one from over a week ago is counted")
+	}
+	if !s.mustTake(t, point("m", "", contract.Failed, at)).Changed {
+		t.Error("two are not enough")
+	}
+	if since := one[time.Time](t, db, `SELECT opened_at FROM ops.alerts`); !since.Equal(at) {
+		t.Errorf("since %s", since)
 	}
 }
 

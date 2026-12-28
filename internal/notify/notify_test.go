@@ -14,6 +14,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/court-vision/moxie/internal/contract"
 	"github.com/court-vision/moxie/internal/store"
 )
 
@@ -201,6 +202,33 @@ func TestNobodyToSendWith(t *testing.T) {
 	tl := &Teller{Alerts: &table{broken: 1}, Owners: []int{11}, Log: zerolog.Nop(), Waits: DefaultWaits}
 	tl.Wake(t.Context())
 	tl.Wait() // reads nothing, waits for nothing
+}
+
+func TestWhatEachKindOfRuleSays(t *testing.T) {
+	closed := opened.Add(30 * time.Hour)
+	for kind, c := range map[contract.RuleKind]struct{ why, line, how, over string }{
+		contract.InARow: {"no reason", "no reason. Look at ESPN", "The last one said: no reason\n\nWhat to do: Look at ESPN\n\nbackend espn.move failed 14 times since Dec 25 7:00 AM ET.",
+			"It went well again after 30 hours. It had failed 14 times."},
+		contract.Often: {"14 of the last 50 failed", "14 of the last 50 failed. Look at ESPN",
+			"What to do: Look at ESPN\n\nbackend espn.move, since Dec 25 7:00 AM ET: 14 of the last 50 failed.",
+			"It fails less often again, after 30 hours. It had failed 14 times."},
+		contract.Over: {"14 of the last 50 were over 5000 ms", "14 of the last 50 were over 5000 ms. Look at ESPN",
+			"What to do: Look at ESPN\n\nbackend espn.move, since Dec 25 7:00 AM ET: 14 of the last 50 were over 5000 ms.",
+			"It is back under its limit after 30 hours. It had been over it 14 times."},
+		contract.Silent: {"nothing for 26 hours", "nothing for 26 hours. Look at ESPN",
+			"What to do: Look at ESPN\n\nbackend espn.move, since Dec 25 7:00 AM ET: nothing for 26 hours.",
+			"It ran again, after 30 hours of nothing."},
+	} {
+		a := alert(1)
+		a.Kind, a.Why, a.Failures = kind, c.why, 14
+		if m := Opened(a, ""); m.Line != c.line || m.Body != "Moves fail.\n\n"+c.how {
+			t.Errorf("%s opens with %q\n%s", kind, m.Line, m.Body)
+		}
+		a.ClosedAt = &closed
+		if m := Closed(a, ""); m.Line != c.over {
+			t.Errorf("%s closes with %q", kind, m.Line)
+		}
+	}
 }
 
 func TestTheService(t *testing.T) {

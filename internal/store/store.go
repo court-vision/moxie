@@ -40,6 +40,7 @@ type Store struct {
 
 	mu   sync.Mutex
 	days map[string]bool // the days that have a table of their own
+	deaf time.Time       // when something may last have come that we didn't hear: we weren't there, or couldn't save it
 }
 
 func Open(ctx context.Context, url string) (*Store, error) {
@@ -53,7 +54,7 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{pool: pool, now: time.Now, days: map[string]bool{}}, nil
+	return &Store{pool: pool, now: time.Now, days: map[string]bool{}, deaf: time.Now()}, nil
 }
 
 func (s *Store) Close()                         { s.pool.Close() }
@@ -70,6 +71,16 @@ type Took struct {
 
 // Take saves a batch, adds it to the daily totals and checks the rules of what it touched, all or nothing.
 func (s *Store) Take(ctx context.Context, batch contract.Points) (Took, error) {
+	took, err := s.take(ctx, batch)
+	if err != nil {
+		s.mu.Lock()
+		s.deaf = s.now()
+		s.mu.Unlock()
+	}
+	return took, err
+}
+
+func (s *Store) take(ctx context.Context, batch contract.Points) (Took, error) {
 	var took Took
 	points := make([]contract.Point, 0, len(batch.Points))
 	now := s.now()
@@ -86,7 +97,7 @@ func (s *Store) Take(ctx context.Context, batch contract.Points) (Took, error) {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// One batch of a service at a time, also while a deploy has two of us running: two that check a rule at
 		// once could both open the alert, or both miss it.
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('metrics ' || $1, 0))`, batch.Service); err != nil {
+		if err := lock(ctx, tx, batch.Service); err != nil {
 			return err
 		}
 		known, err := s.metrics(ctx, tx, batch.Service)
@@ -111,6 +122,12 @@ func (s *Store) Take(ctx context.Context, batch contract.Points) (Took, error) {
 	return took, nil
 }
 
+// lock keeps the rest that writes about a service out until the transaction ends.
+func lock(ctx context.Context, tx pgx.Tx, service string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('metrics ' || $1, 0))`, service)
+	return err
+}
+
 // makeDays makes sure that each day has its table. It is a statement of its own: it holds a lock on the whole table,
 // which a batch shouldn't.
 func (s *Store) makeDays(ctx context.Context, points []contract.Point) error {
@@ -131,23 +148,24 @@ func (s *Store) makeDays(ctx context.Context, points []contract.Point) error {
 
 type metric struct {
 	subject string // what its subjects are: a job, a route
+	unit    string // what its value is in
 	rules   []contract.Rule
 	share   float64
 	gone    bool // no longer on the service's list
 }
 
 func (s *Store) metrics(ctx context.Context, tx pgx.Tx, service string) (map[string]metric, error) {
-	rows, err := tx.Query(ctx, `SELECT name, subject, rules, share, gone_at IS NOT NULL FROM ops.metrics WHERE service = $1`, service)
+	rows, err := tx.Query(ctx, `SELECT name, subject, unit, rules, share, gone_at IS NOT NULL FROM ops.metrics WHERE service = $1`, service)
 	if err != nil {
 		return nil, err
 	}
 	known := map[string]metric{}
-	var name, subject string
+	var name, subject, unit string
 	var raw []byte
 	var share float64
 	var gone bool
-	_, err = pgx.ForEachRow(rows, []any{&name, &subject, &raw, &share, &gone}, func() error {
-		m := metric{subject: subject, share: share, gone: gone}
+	_, err = pgx.ForEachRow(rows, []any{&name, &subject, &unit, &raw, &share, &gone}, func() error {
+		m := metric{subject: subject, unit: unit, share: share, gone: gone}
 		if err := json.Unmarshal(raw, &m.rules); err != nil {
 			return fmt.Errorf("the rules of %s: %w", name, err)
 		}
@@ -248,7 +266,7 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 	touched := map[group][]contract.Point{}
 	var order []group
 	for _, p := range fresh {
-		if p.Outcome == contract.Refused || len(known[p.Metric].rules) == 0 {
+		if len(known[p.Metric].rules) == 0 {
 			continue
 		}
 		g := group{p.Metric, p.Subject}
@@ -258,68 +276,53 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 		touched[g] = append(touched[g], p)
 	}
 	// By problem: a rule that goes across subjects is looked at once, however many of them were touched
-	type problem struct {
-		rule            contract.Rule
-		metric, subject string
-		failed          []time.Time
-	}
 	problems := map[string]*problem{}
 	var keys []string
 	for _, g := range order {
 		for _, rule := range rules.For(known[g.metric].rules, g.subject) {
 			key := rules.Key(service, g.metric, rule, g.subject)
-			if problems[key] == nil {
-				problems[key] = &problem{rule: rule, metric: g.metric, subject: rules.Subject(rule, g.subject)}
-				keys = append(keys, key)
-			}
 			for _, p := range touched[g] {
-				if p.Outcome == contract.Failed {
-					problems[key].failed = append(problems[key].failed, p.At)
+				if !rules.Heeds(rule, p.Outcome) {
+					continue
+				}
+				if problems[key] == nil {
+					problems[key] = &problem{key: key, rule: rule, service: service, metric: g.metric, subject: rules.Subject(rule, g.subject)}
+					keys = append(keys, key)
+				}
+				if rules.Against(rule, p) {
+					problems[key].against = append(problems[key].against, p.At)
 				}
 			}
 		}
 	}
+	open, err := opened(ctx, tx, service)
+	if err != nil {
+		return false, err
+	}
 	changed := false
 	for _, key := range keys {
-		p := problems[key]
-		var open bool
-		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ops.alerts WHERE key = $1 AND closed_at IS NULL)`, key).Scan(&open)
-		if err != nil {
-			return false, err
-		}
-		if len(p.failed) == 0 && !open {
+		p, open := problems[key], open[key]
+		if len(p.against) == 0 && !open {
 			continue // it went well and nothing was wrong
 		}
-		last, err := s.last(ctx, tx, service, p.metric, p.subject, p.rule)
+		now, err := s.judge(ctx, tx, p, known[p.metric], open)
 		if err != nil {
 			return false, err
 		}
 		switch {
-		case open && !last.failed:
+		case open && now.over:
 			_, err = tx.Exec(ctx, `UPDATE ops.alerts SET closed_at = $2, closed_by = 'well' WHERE key = $1 AND closed_at IS NULL`,
-				key, last.at)
+				key, now.at)
 			changed = true
-		case open && len(p.failed) > 0:
+		case open && len(p.against) > 0:
 			// One that comes late, from before the alert opened, isn't part of it
 			_, err = tx.Exec(ctx, `
 				UPDATE ops.alerts
 				SET failures = failures + (SELECT count(*) FROM unnest($2::timestamptz[]) AS late(at) WHERE late.at >= opened_at),
 				    last_at = greatest(last_at, $3), why = coalesce(nullif($4, ''), why)
-				WHERE key = $1 AND closed_at IS NULL`, key, p.failed, last.at, last.why)
-		case !open && last.failed:
-			run, runErr := s.run(ctx, tx, service, p.metric, p.subject, p.rule, known[p.metric].subject)
-			if runErr != nil {
-				return false, runErr
-			}
-			if !rules.Holds(p.rule, run) {
-				continue
-			}
-			_, err = tx.Exec(ctx, `
-				INSERT INTO ops.alerts (key, service, metric, subject, level, title, what_to_do, why, opened_at, last_at, failures, quiet)
-				SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-				       $5 = 'warning' AND EXISTS (SELECT 1 FROM ops.alerts WHERE key = $1 AND closed_at > $12)`,
-				key, service, p.metric, p.subject, string(p.rule.Level), p.rule.Title, p.rule.Do, last.why, run.Since, last.at,
-				run.Failures, last.at.Add(-Quiet))
+				WHERE key = $1 AND closed_at IS NULL`, key, p.against, now.at, now.why)
+		case !open && now.wrong:
+			err = p.open(ctx, tx, now)
 			changed = true
 		}
 		if err != nil {
@@ -327,6 +330,107 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 		}
 	}
 	return changed, nil
+}
+
+// problem is what a rule looks at: a subject of a metric, or all of them together.
+type problem struct {
+	key                      string
+	rule                     contract.Rule
+	service, metric, subject string
+	against                  []time.Time // when each new point was that the rule counts
+}
+
+// judged is how a problem stands.
+type judged struct {
+	wrong bool // it is one
+	over  bool // the alert that is open for it is over
+	at    time.Time
+	why   string
+
+	// of one that is wrong
+	since    time.Time
+	failures int
+}
+
+// opened are the problems that a service has an open alert for.
+func opened(ctx context.Context, tx pgx.Tx, service string) (map[string]bool, error) {
+	rows, err := tx.Query(ctx, `SELECT key FROM ops.alerts WHERE service = $1 AND closed_at IS NULL`, service)
+	if err != nil {
+		return nil, err
+	}
+	keys := map[string]bool{}
+	var key string
+	_, err = pgx.ForEachRow(rows, []any{&key}, func() error { keys[key] = true; return nil })
+	return keys, err
+}
+
+// open makes an alert of it.
+func (p *problem) open(ctx context.Context, tx pgx.Tx, now judged) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO ops.alerts (key, service, metric, subject, level, title, what_to_do, why, opened_at, last_at, failures, quiet)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+		       $5 = 'warning' AND EXISTS (SELECT 1 FROM ops.alerts WHERE key = $1 AND closed_at > $12)`,
+		p.key, p.service, p.metric, p.subject, string(p.rule.Level), p.rule.Title, p.rule.Do, now.why, now.since, now.at,
+		now.failures, now.at.Add(-Quiet))
+	return err
+}
+
+// judge reads as little as the rule needs, with an alert open for it or not.
+func (s *Store) judge(ctx context.Context, tx pgx.Tx, p *problem, m metric, open bool) (judged, error) {
+	switch p.rule.Kind {
+	case contract.Often, contract.Over:
+		last, err := s.lately(ctx, tx, p)
+		if err != nil {
+			return judged{}, err
+		}
+		if last.Ends(p.rule) {
+			return judged{over: true, at: last.At}, nil
+		}
+		return judged{wrong: last.Opens(p.rule), at: last.Newest, why: cut(last.Said(p.rule, m.unit), maxWhy),
+			since: last.Since, failures: last.Against}, nil
+	case contract.Silent: // it did come, so it is over, unless what came is itself from too long ago
+		at, err := heard(ctx, tx, p.service, p.metric, p.subject, p.rule)
+		return judged{over: at.After(s.now().Add(-hoursOf(p.rule))), at: at}, err
+	}
+	last, err := s.last(ctx, tx, p.service, p.metric, p.subject, p.rule)
+	if err != nil {
+		return judged{}, err
+	}
+	now := judged{over: !last.failed, at: last.at, why: last.why}
+	if open || !last.failed {
+		return now, nil
+	}
+	run, err := s.run(ctx, tx, p.service, p.metric, p.subject, p.rule, m.subject)
+	if err != nil {
+		return judged{}, err
+	}
+	now.wrong, now.since, now.failures = rules.Holds(p.rule, run), run.Since, run.Failures
+	return now, nil
+}
+
+// lookBack is how far a rule about the last ones goes for them. What broke longer ago says little of today, and this reads no
+// more than a few days' tables.
+const lookBack = 7 * 24 * time.Hour
+
+// lately is how the last ones of a subject went. The index has them newest first, so this reads about as many as it counts.
+func (s *Store) lately(ctx context.Context, tx pgx.Tx, p *problem) (rules.Last, error) {
+	var l rules.Last
+	from := s.now().Add(-lookBack)
+	err := tx.QueryRow(ctx, `
+		SELECT count(*), count(*) FILTER (WHERE against), coalesce(max(at), now()),
+		       coalesce(min(at) FILTER (WHERE against), now()), coalesce(max(at) FILTER (WHERE against), now()),
+		       coalesce((array_agg(why ORDER BY at DESC) FILTER (WHERE against))[1], ''),
+		       coalesce((array_agg(value ORDER BY at DESC) FILTER (WHERE against))[1], 0)
+		FROM (
+			SELECT at, why, value, CASE WHEN $5::float8 IS NULL THEN outcome = 'failed' ELSE coalesce(value > $5, false) END AS against
+			FROM ops.metric_points
+			WHERE day >= $6::text::date AND at >= $7 AND service = $1 AND metric = $2 AND subject = $3
+			  AND (outcome = 'ok' OR ($5::float8 IS NULL AND outcome = 'failed'))
+			ORDER BY at DESC
+			LIMIT $4
+		) AS last`, p.service, p.metric, p.subject, p.rule.Of, p.rule.Limit, dayOf(from), from).
+		Scan(&l.Of, &l.Against, &l.At, &l.Since, &l.Newest, &l.Why, &l.Value)
+	return l, err
 }
 
 type happened struct {
@@ -374,21 +478,24 @@ func (s *Store) run(ctx context.Context, tx pgx.Tx, service, metric, subject str
 func (s *Store) Declare(ctx context.Context, said contract.Metrics) (map[string]float64, error) {
 	var out map[string]float64
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('metrics ' || $1, 0))`, said.Service); err != nil {
+		if err := lock(ctx, tx, said.Service); err != nil {
+			return err
+		}
+		before, err := watched(ctx, tx, said.Service, true)
+		if err != nil {
 			return err
 		}
 		names := make([]string, 0, len(said.Metrics))
 		for _, m := range said.Metrics {
 			names = append(names, m.Name)
-			if m.Rules == nil {
-				m.Rules = []contract.Rule{}
-			}
+			kept := make([]keptRule, 0, len(m.Rules))
 			for _, rule := range m.Rules {
 				for i, subject := range rule.Subjects {
 					rule.Subjects[i] = cut(subject, maxLabel) // as its points are kept, or the rule finds none of them
 				}
+				kept = append(kept, keptRule{rule, s.since(before, m.Name, rule)})
 			}
-			raw, err := json.Marshal(m.Rules)
+			raw, err := json.Marshal(kept)
 			if err != nil {
 				return err
 			}
@@ -451,6 +558,7 @@ func closeRuleless(ctx context.Context, tx pgx.Tx, said contract.Metrics) error 
 // Alert is one that somebody is to hear about.
 type Alert struct {
 	ID       int64
+	Kind     contract.RuleKind // of the rule that opened it
 	Service  string
 	Metric   string
 	Subject  string
@@ -463,8 +571,8 @@ type Alert struct {
 	Failures int
 }
 
-// columns are an alert as the struct has it.
-const columns = `id, service, metric, subject, title, what_to_do, coalesce(why, ''), opened_at, last_at, closed_at, failures`
+// columns are an alert as the struct has it. The kind is read from the key (rules.Key).
+const columns = `id, split_part(split_part(key, ' ', 3), ':', 1), service, metric, subject, title, what_to_do, coalesce(why, ''), opened_at, last_at, closed_at, failures`
 
 // Untold are the critical alerts that nobody has heard of yet, and the ones that are over and nobody has heard that. One
 // that was over before it could be told is told as over: what became of the first message may only be unknown here. After a

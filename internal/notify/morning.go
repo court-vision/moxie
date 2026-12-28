@@ -91,5 +91,8 @@ func one(a store.Alert) string {
 	if a.ClosedAt != nil {
 		lasted = When(a.OpenedAt) + ", over after " + spell(a.ClosedAt.Sub(a.OpenedAt).Round(time.Minute))
 	}
-	return fmt.Sprintf("%s%s (failed %s, %s)", name, said, times(a.Failures), lasted)
+	if inARow(a) {
+		lasted = "failed " + times(a.Failures) + ", " + lasted
+	}
+	return fmt.Sprintf("%s%s (%s)", name, said, lasted)
 }
