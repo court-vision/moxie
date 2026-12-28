@@ -70,6 +70,24 @@ def test_what_is_left_out():
                ("DELETE", "/v1/players/1"), ("PUT", "/later")) == []
 
 
+def test_the_route_that_takes_every_path_can_be_left_out():
+    app = an_app()
+
+    @app.get("/{path:path}")
+    async def page(path: str) -> str:           # pyright: ignore[reportUnusedFunction]
+        return "the page"
+
+    async def every() -> None:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(Timed(app, quiet={"/{path:path}"})), base_url="http://it") as http:
+            await http.get("/latency")
+            await http.get("/wp-login.php")
+            await http.get("/v1/players/1")
+    app.user_middleware.clear()
+    with recording() as points:
+        asyncio.run(every())
+    assert [p.get("subject") for p in points] == ["GET /v1/players/{player_id}"]
+
+
 def test_neither_an_open_stream_nor_work_after_the_answer_is_waited_for():
     events, later = ask(("GET", "/events"), ("POST", "/later"))
     assert events["value"] < 250 and later["value"] < 250

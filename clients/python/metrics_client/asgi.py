@@ -49,7 +49,8 @@ def answered(method: str, route: str, status: int, ms: float, *, at: datetime, d
 
 
 class Timed:
-    """ASGI middleware that times every request. Add it last, so that it times all the others too."""
+    """ASGI middleware that times every request. Add it last, so that it times all the others too. `quiet` is what it leaves
+    out, by the path or by the route's pattern: a service that answers every unknown path with a page names that one here."""
 
     def __init__(self, app: App, *, quiet: Collection[str] = QUIET) -> None:
         self._app = app
@@ -66,7 +67,7 @@ class Timed:
         def tell(status: int) -> None:
             """Once, when the answer is over: neither work that a service does after it nor a slip there is part of it."""
             nonlocal told
-            if not told and (route := route_of(scope)):
+            if not told and (route := route_of(scope)) and route not in self._quiet:
                 answered(scope["method"], route, status, (time.perf_counter() - began) * 1000, at=at)
             told = True
 
