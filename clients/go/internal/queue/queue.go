@@ -151,6 +151,13 @@ func (q *Queue) Know(metric metrics.Metric) error {
 	return nil
 }
 
+// Sends says whether what is measured now goes anywhere.
+func (q *Queue) Sends() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.post != nil
+}
+
 // Add keeps a point until it is sent.
 func (q *Queue) Add(point *metrics.Point) {
 	q.mu.Lock()

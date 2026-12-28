@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
 
+	"github.com/court-vision/moxie/clients/go/metrics"
 	"github.com/court-vision/moxie/internal/contract"
 	"github.com/court-vision/moxie/internal/rules"
 	"github.com/court-vision/moxie/internal/store"
@@ -191,6 +192,7 @@ func (s *Server) failed(err error, from, event string) error {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	metrics.Hardware() // the watcher asks every minute, and that is often enough
 	ctx, cancel := context.WithTimeout(r.Context(), pingTime)
 	defer cancel()
 	w.Header().Set("Content-Type", "application/json")

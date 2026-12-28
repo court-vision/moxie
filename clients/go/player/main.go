@@ -14,6 +14,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/court-vision/moxie/clients/go/internal/host"
 	"github.com/court-vision/moxie/clients/go/internal/queue"
 	"github.com/court-vision/moxie/clients/go/metrics"
 )
@@ -57,6 +58,9 @@ type order struct {
 
 	// flush, stop
 	Timeout float64
+
+	// container
+	Root string
 }
 
 type answer map[string]any
@@ -143,6 +147,10 @@ func play(o order) (said answer) {
 		}
 	case "is":
 		return answer{"so": checks[o.Name].Is(o.So, append(more(o), metrics.Why(o.Why))...)}
+	case "container":
+		host.Pretend(host.Host{Root: o.Root, Now: func() time.Time { return *o.At }})
+	case "hardware":
+		metrics.Hardware()
 	case "serve":
 		return answer{"port": serve()}
 	default:

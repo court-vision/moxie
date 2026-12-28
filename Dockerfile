@@ -3,6 +3,7 @@ FROM golang:1.26-alpine AS builder
 WORKDIR /app
 
 COPY go.mod go.sum ./
+COPY clients/go/ ./clients/go/
 RUN go mod download
 
 COPY cmd/ ./cmd/

@@ -8,11 +8,13 @@ import threading
 import time
 import uuid
 from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 import pytest
 
-from metrics_client import client as module
+from metrics_client import client as module, container
 from metrics_client.client import Client, Refused
 
 PACE = {"gather_ms": 60_000, "full": 500, "hold": 5000}
@@ -346,17 +348,31 @@ def test_before_the_start_nothing_is_kept():
     assert not client._queue and client._thread is None
 
 
+def test_a_look_that_had_to_wait_goes_by_the_time_it_is_then(tmp_path: Path):
+    """Or one from before a boundary of five minutes would undo the one from after it, which was faster."""
+    came = datetime(2026, 12, 28, 12, 4, 59, tzinfo=timezone.utc)
+    times = [came, came + timedelta(seconds=2)]
+    (tmp_path / "sys/fs/cgroup").mkdir(parents=True)
+    (tmp_path / "sys/fs/cgroup/cpu.stat").write_text("usage_usec 1000000\n")
+    module._client.start("backend", Proxy())
+    one = container.Container(container.files(str(tmp_path)), lambda: times.pop(0))
+    seen = one.look()
+    module._client.stop(5)
+    assert seen and seen.at == came + timedelta(seconds=2)
+
+
 def test_a_forked_process_starts_from_nothing():
     proxy = Proxy()
     client = module._client
     client.start("backend", proxy)
     module.add(point())
     ours, theirs = os.pipe()
-    with client._changed:       # held as the fork happens, by a thread that the child hasn't got
+    with client._changed, container._own._lock:     # held as the fork happens, by a thread that the child hasn't got
         child = os.fork()
         if child == 0:
             module.add(point())     # not started here yet
             fine = not client._queue and client._thread is None and threading.active_count() == 1
+            fine = fine and not container._own._lock.locked()
             os.write(theirs, b"y" if fine else b"n")
             os._exit(0)
     os.waitpid(child, 0)

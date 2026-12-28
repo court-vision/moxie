@@ -14,6 +14,7 @@ import socket
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -24,7 +25,8 @@ pytestmark = pytest.mark.needs("serve")
 
 
 @pytest.fixture
-def ask(player: Player, proxy: Proxy) -> Callable[..., int]:
+def ask(player: Player, proxy: Proxy, tmp_path: Path) -> Callable[..., int]:
+    player("container", root=str(tmp_path), at="2026-12-28T12:00:00Z")      # an empty one, so it measures nothing
     port = player("serve")["port"]
     player.start(proxy.url)
 

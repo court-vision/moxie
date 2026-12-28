@@ -10,7 +10,10 @@ Its subject is the method and the route's pattern (`GET /v1/players/{player_id}`
 rest failed. A path that no route matched, a health check, a preflight and a HEAD are left out. A stream of events is timed
 until its first byte, since how long it stays open says nothing about how fast it was.
 
-A service that already knows how long its requests took says so with `answered`, and needs no middleware.
+Any request that comes in, a health check too, also has it look at the container now and then (`metrics_client.hardware`).
+
+A service that already knows how long its requests took says so with `answered`, and needs no middleware. It calls `hardware`
+itself.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from collections.abc import Awaitable, Callable, Collection, MutableMapping
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from metrics_client.container import hardware
 from metrics_client.metrics import in_a_row, metric, often
 
 REQUESTS = metric("api.request", "A request that a service answered", subject="route", unit="ms", alert=[
@@ -65,6 +69,7 @@ class Timed:
         self._quiet = quiet
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        hardware()
         if scope["type"] != "http" or scope["method"] in ("OPTIONS", "HEAD") or scope["path"] in self._quiet:
             await self._app(scope, receive, send)
             return

@@ -181,6 +181,11 @@ impl Queue {
         Ok(())
     }
 
+    /// Whether what is measured now goes anywhere.
+    pub fn sends(&self) -> bool {
+        self.lock().post.is_some()
+    }
+
     /// Keeps a point until it is sent.
     pub fn add(&'static self, what: &dyn Measured, mut point: Point) {
         let mut q = self.lock();

@@ -246,6 +246,26 @@ the outermost.
 - A route for any method has `OTHER` where the request's isn't one of HTTP's own, so no caller writes a subject.
 - Left out: `/health`, `/ping` and `/`, `OPTIONS` and `HEAD`, and a path that no route is for.
 
+### What a container takes
+
+`service.memory` and `service.cpu` are the same metrics in every service too. A client reads them itself, from the files that
+Linux keeps about the container it runs in, so nobody needs a key to the host for them.
+
+- Whatever times a server's requests also looks at the container, once in five minutes, as a request comes in. A health check
+  is one, so a service that is asked every minute whether it is up says what it takes all day. Nothing wakes up for it: a
+  service that sleeps stays asleep, and says nothing meanwhile. One that doesn't time its requests with the client calls
+  `metrics_client.hardware()` in its health check (`metrics.Hardware()` in Go).
+- `service.memory` is in MB, a million bytes each, with the files that are kept in memory, as Railway bills it. Where the
+  container is a small machine of its own, it is what that whole machine has in use.
+- `service.cpu` is in percent of one core, since the look before: 200 is two cores that were busy all the time. The first look
+  after a start has none, nor has one that comes within a minute of the last: the next goes by the one before it.
+- A container counts once, however many processes in it have a client.
+- Where Linux keeps no such files, as on a Mac, nothing is measured and nothing is said of it.
+
+This service measures nothing that nobody pushed. Its own two come from the Go client in it, which sends them to its own address.
+The database has no client, so the data platform asks it for the same files and pushes `database.memory` and `database.cpu`
+(`metrics_client.container.Container` does the reading).
+
 ### Counting something once
 
 `once` (`metrics.Once` in Go, `.once` in Rust) makes a point's id of its metric, its outcome and a text, so however often it
