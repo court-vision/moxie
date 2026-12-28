@@ -15,6 +15,8 @@ var requests = sync.OnceValue(func() *Metric {
 		Name: "api.request", About: "A request that a service answered", Subject: "route", Unit: "ms",
 		Alerts: []InARow{{Count: 5, Level: Warning, Title: "A route keeps failing",
 			Do: "Look at the service's logs for that route, at the time of the last failure."}},
+		Often: []Often{{Count: 10, Of: 50, Level: Warning, Title: "A route often fails",
+			Do: "Its page has the failed ones, with what they answered and when. The service's logs say why."}},
 	})
 })
 

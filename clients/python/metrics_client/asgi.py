@@ -21,11 +21,13 @@ from collections.abc import Awaitable, Callable, Collection, MutableMapping
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from metrics_client.metrics import in_a_row, metric
+from metrics_client.metrics import in_a_row, metric, often
 
-REQUESTS = metric("api.request", "A request that a service answered", subject="route", unit="ms", alert=in_a_row(
-    5, level="warning", title="A route keeps failing",
-    do="Look at the service's logs for that route, at the time of the last failure."))
+REQUESTS = metric("api.request", "A request that a service answered", subject="route", unit="ms", alert=[
+    in_a_row(5, level="warning", title="A route keeps failing",
+             do="Look at the service's logs for that route, at the time of the last failure."),
+    often(10, of=50, level="warning", title="A route often fails",
+          do="Its page has the failed ones, with what they answered and when. The service's logs say why.")])
 
 QUIET = frozenset({"/", "/health", "/ping"})
 LEFT = 499      # nginx's word for a caller who left before there was an answer

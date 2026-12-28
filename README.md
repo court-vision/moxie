@@ -236,6 +236,7 @@ the outermost.
 
 - Its subject is the method and the route's pattern (`GET /v1/players/{player_id}`), its value the time in ms until the last byte
   of the answer, and its label `status`. `at` is when the request came in.
+- It has two rules, both warnings: a route that failed five times in a row, and one that failed 10 of its last 50 times.
 - Under 400 is `ok`, 400 to 499 is `refused`, and 500 and over is `failed`, as is something that breaks before or halfway through
   the answer. A caller who left before there was an answer is a 499. One break goes unseen in Python: a `BaseHTTPMiddleware`
   inside `Timed` ends an answer that broke halfway as if it were whole, so that one keeps the status it began with.
