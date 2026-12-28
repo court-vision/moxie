@@ -1,5 +1,5 @@
 # What the client's tests need. go.mod pins the same commit of typestry. A service that installs the client pins its own.
-typestry @ https://github.com/court-vision/typestry/archive/72bc4db5d463c720dfc2c4b22a0d734918892700.tar.gz
+typestry @ https://github.com/court-vision/typestry/archive/d534c9d20a7063d60bbdf0167428373ec87911f8.tar.gz
 -e .
 pytest==9.2.0
 pyright==1.1.414
