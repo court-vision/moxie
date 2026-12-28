@@ -66,7 +66,8 @@ def test_each_answer_by_the_pattern_of_its_route():
 
 
 def test_what_is_left_out():
-    assert ask(("GET", "/health"), ("GET", "/wp-login.php"), ("OPTIONS", "/v1/players/1"), ("HEAD", "/v1/players/1")) == []
+    assert ask(("GET", "/health"), ("GET", "/wp-login.php"), ("OPTIONS", "/v1/players/1"), ("HEAD", "/v1/players/1"),
+               ("DELETE", "/v1/players/1"), ("PUT", "/later")) == []
 
 
 def test_neither_an_open_stream_nor_work_after_the_answer_is_waited_for():

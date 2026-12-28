@@ -99,7 +99,10 @@ class Timed:
 
 def route_of(scope: Scope) -> Optional[str]:
     """The pattern of the route that took a request, once it has, as Starlette and FastAPI leave it in the scope."""
+    route: Any = scope.get("route")
+    if (methods := getattr(route, "methods", None)) and scope["method"] not in methods:
+        return None                         # a 405: the path is known, and no route is for this method
     fastapi: Any = scope.get("fastapi")     # from 0.137 on, a router's own route lacks the prefix that it was included with
     if isinstance(fastapi, dict) and (path := getattr(fastapi.get("effective_route_context"), "path", None)):   # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
         return path
-    return getattr(scope.get("route"), "path", None)
+    return getattr(route, "path", None)
