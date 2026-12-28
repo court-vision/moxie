@@ -87,3 +87,17 @@ func TestTheFirstStatusCounts(t *testing.T) {
 		t.Errorf("%+v", points)
 	}
 }
+
+func TestACallerWritesNoWordOfTheSubject(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/any/{id}", func(http.ResponseWriter, *http.Request) {})
+	handler := metrics.Requests(mux)
+	points := recorded(t, func() {
+		for _, method := range []string{http.MethodPut, "SOMEBODY"} {
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, "/any/7", nil))
+		}
+	})
+	if len(points) != 2 || *points[0].Subject != "PUT /any/{id}" || *points[1].Subject != "OTHER /any/{id}" {
+		t.Errorf("%+v", points)
+	}
+}

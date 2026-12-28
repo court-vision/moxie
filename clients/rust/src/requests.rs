@@ -72,8 +72,19 @@ impl Timed {
         if matches!(*request.method(), Method::HEAD | Method::OPTIONS) || matches!(path, "/health" | "/ping" | "/") {
             return None;
         }
-        let route = Some(format!("{} {path}", request.method()));
+        let route = Some(format!("{} {path}", method(request)));
         Some(Timed { route, at: SystemTime::now(), began: Instant::now(), status: None })
+    }
+}
+
+/// The request's own, unless it isn't one of HTTP's: a route for any method takes any word a caller sends, and a subject isn't
+/// for callers to write.
+fn method(request: &Request) -> &str {
+    match *request.method() {
+        Method::GET | Method::POST | Method::PUT | Method::PATCH | Method::DELETE | Method::CONNECT | Method::TRACE => {
+            request.method().as_str()
+        }
+        _ => "OTHER",
     }
 }
 

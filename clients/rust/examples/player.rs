@@ -184,6 +184,7 @@ fn said(o: &Order) -> More {
         said = match value {
             Value::Null => said, // there is no such thing here
             Value::String(text) => said.label(name, text),
+            Value::Number(n) if n.is_f64() => said.label(name, n.as_f64().unwrap()),
             other => said.label(name, other),
         };
     }

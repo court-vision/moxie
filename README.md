@@ -186,6 +186,7 @@ by itself: `metrics.Requests(mux)` around a Go server's `http.ServeMux`, and `me
 - Under 400 is `ok`, 400 to 499 is `refused`, and 500 and over is `failed`, as is something that breaks before or halfway through
   the answer. A caller who left before there was an answer is a 499.
 - An event stream is timed until its first byte: how long it stays open says nothing of how fast it was.
+- A route for any method has `OTHER` where the request's isn't one of HTTP's own, so no caller writes a subject.
 - Left out: `/health`, `/ping` and `/`, `OPTIONS` and `HEAD`, and a path that no route is for.
 
 ### Counting something once

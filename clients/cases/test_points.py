@@ -74,6 +74,14 @@ def test_a_point(player: Player, proxy: Proxy):
     assert third == {"metric": "test.move", "outcome": "failed", "why": "ESPN gave no reason", "detail": {"ids": [1, 2], "none": None}}
 
 
+def test_a_label_is_the_same_text_from_every_client(player: Player, proxy: Proxy):
+    player("metric", name="test.move", about="A move we sent")
+    player.start(proxy.url)
+    player("ok", name="test.move", labels={"late": True, "own": False, "tries": 2, "days": 2.0, "share": 0.25, "ms": 1000000.0})
+    (point,) = points(player, proxy)
+    assert point["labels"] == {"late": "true", "own": "false", "tries": "2", "days": "2", "share": "0.25", "ms": "1000000"}
+
+
 def test_a_check(player: Player, proxy: Proxy):
     player("check", name="test.board", about="A board has enough prices", subject="board", level="warning", advice="Look.")
     player.start(proxy.url)

@@ -94,8 +94,8 @@ class Metric:
             raise ValueError("`at` has no time zone")
         point: metrics.Point = {"id": str(uuid.uuid4()), "at": when.isoformat(), "metric": self.name, "outcome": outcome}
         if self.subject and (which := labels.pop(self.subject, None)) is not None:
-            point["subject"] = str(which)
-        if said := {name: str(label) for name, label in labels.items() if label is not None}:
+            point["subject"] = _text(which)
+        if said := {name: _text(label) for name, label in labels.items() if label is not None}:
             point["labels"] = said
         if why:
             point["why"] = why
@@ -148,6 +148,15 @@ def _number(value: Any) -> Optional[float]:
     except Exception:  # whatever it is, it isn't one
         return None
     return number if math.isfinite(number) else None
+
+
+def _text(label: Any) -> str:
+    """A label as every language's client writes it: `true` and `2`, where Python has `True` and `2.0`."""
+    if isinstance(label, bool):
+        return "true" if label else "false"
+    if isinstance(label, float) and label.is_integer():
+        return str(int(label))
+    return str(label)
 
 
 def _plain(detail: Any) -> Any:

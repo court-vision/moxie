@@ -203,6 +203,9 @@ func plain(value any) (string, bool) {
 	if !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
 		return "", false
 	}
+	if _, says := v.Interface().(fmt.Stringer); !says && v.CanFloat() {
+		return strconv.FormatFloat(v.Float(), 'f', -1, v.Type().Bits()), true // as the other clients have it, and not 1e+06
+	}
 	return fmt.Sprint(v.Interface()), true
 }
 
