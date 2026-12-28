@@ -1,4 +1,4 @@
-"""The client and the metrics proxy itself, with a real database and a notification service that is made up: what goes in at
+"""Every client and the metrics proxy itself, with a real database and a notification service that is made up: what goes in at
 one end comes out as rows and as one message, also when the proxy is replaced or was never there."""
 
 import http.server
@@ -16,18 +16,11 @@ from typing import Any, Optional
 
 import pytest
 
-from metrics_client.client import Client, posts_to
+from clients import Player, until
 
-REPO = Path(__file__).resolve().parents[3]
-MOVE: Any = {"name": "espn.move", "about": "A move", "subject": "source", "rules": [
-    {"kind": "in_a_row", "count": 2, "across": "team", "level": "critical", "title": "Moves fail", "do": "Look at one."}]}
-
-
-def until(true: Callable[[], object], what: str) -> None:
-    end = time.monotonic() + 20
-    while not true():
-        assert time.monotonic() < end, f"{what} never happened"
-        time.sleep(0.02)
+REPO = Path(__file__).resolve().parents[2]
+MOVE: Any = {"name": "espn.move", "about": "A move", "subject": "source", "alerts": [
+    {"count": 2, "across": "team", "level": "critical", "title": "Moves fail", "do": "Look at one."}]}
 
 
 def free_port() -> int:
@@ -64,7 +57,7 @@ class Phone:
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
 
 
 class Proxy:
@@ -95,7 +88,7 @@ class Proxy:
 
 
 @pytest.fixture(scope="module")
-def program(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def moxie(tmp_path_factory: pytest.TempPathFactory) -> Path:
     if not os.environ.get("TEST_DATABASE_URL") or not os.environ.get("TEST_ADMIN_URL") or not shutil.which("go"):
         assert not os.environ.get("CI"), "CI has a database and Go"
         pytest.skip("needs Go, TEST_DATABASE_URL and TEST_ADMIN_URL")
@@ -112,56 +105,42 @@ def phone() -> Generator[Phone]:
 
 
 @pytest.fixture
-def proxy(program: Path, phone: Phone) -> Generator[Proxy]:
+def proxy(moxie: Path, phone: Phone) -> Generator[Proxy]:
     sql("TRUNCATE ops.metrics, ops.metric_points, ops.metric_days, ops.alerts")
-    proxy = Proxy(program, phone)
+    proxy = Proxy(moxie, phone)
     yield proxy
     proxy.stop()
 
 
-@pytest.fixture
-def client(proxy: Proxy) -> Generator[Client]:
-    client = Client(waits=(0.1, 0.2))
-    client.know(MOVE)
-    client.start("backend", posts_to(proxy.url, "secret"))
-    yield client
-    client.stop(5)
+def test_an_alert_reaches_a_phone_once(proxy: Proxy, phone: Phone, player: Player):
+    player("metric", **MOVE)
+    player("start", service="backend", url=proxy.url, token="secret", waits=[0.1, 0.2])
 
+    def move(outcome: str, team: int, why: str = "") -> None:
+        player(outcome, name="espn.move", subject="pickup", labels={"team": team}, why=why)
 
-_nth = 0
-
-
-def move(outcome: str, team: int, **more: Any) -> Any:
-    global _nth
-    _nth += 1
-    at = f"{time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime())}.{_nth:06d}Z"
-    return {"id": f"00000000-0000-4000-8000-{os.urandom(6).hex()}", "at": at, "metric": "espn.move", "outcome": outcome,
-            "subject": "pickup", "labels": {"team": str(team)}, **more}
-
-
-def test_an_alert_reaches_a_phone_once(proxy: Proxy, phone: Phone, client: Client):
-    client.add(move("failed", 25, why="no reason"))     # the proxy isn't there yet, and nothing notices
+    move("failed", 25, "no reason")         # the proxy isn't there yet, and nothing notices
     time.sleep(0.3)
     proxy.start()
     until(lambda: sql("SELECT count(*) FROM ops.metric_points") == "1", "the first point")
     assert sql("SELECT rules->0->>'title' FROM ops.metrics WHERE name = 'espn.move'") == "Moves fail"
     assert phone.asked == 0
 
-    phone.answer = 502          # the notification service is being replaced
-    client.add(move("failed", 24, why="still no reason"))
+    phone.answer = 502                      # the notification service is being replaced
+    move("failed", 24, "still no reason")
     until(lambda: phone.asked, "the alert")
-    proxy.stop()                # and so is the proxy
+    proxy.stop()                            # and so is the proxy
     phone.answer = 200
-    client.add(move("failed", 23))
+    move("failed", 23, "nor now")
     proxy.start()
     until(lambda: phone.got, "the alert from the next build")
     until(lambda: sql("SELECT failures FROM ops.alerts") == "3", "the third failure")
-    client.add(move("failed", 25))
+    move("failed", 25, "nor now")
     until(lambda: sql("SELECT count(*) FROM ops.metric_points") == "4", "the fourth")
 
-    client.add(move("ok", 25))
-    client.add(move("refused", 25, why="roster is full"))
-    client.stop(5)
+    move("ok", 25)
+    move("refused", 25, "roster is full")
+    player("stop", timeout=10)
     until(lambda: len(phone.got) == 2, "that it recovered")
     first, second = phone.got
     assert (first["title"], first["by"], first["user_id"]) == ("Moves fail", "push", 1)
@@ -170,11 +149,24 @@ def test_an_alert_reaches_a_phone_once(proxy: Proxy, phone: Phone, client: Clien
     assert sql("SELECT concat_ws(' ', points, ok, refused, failed) FROM ops.metric_days") == "6 1 1 4"
 
 
-def test_another_token(proxy: Proxy, client: Client):
+@pytest.mark.needs("once")
+def test_somebody_counts_once(proxy: Proxy, player: Player):
     proxy.start()
-    until(lambda: client._thread is None, "the start")
-    stranger = Client(waits=(0.05,))
-    stranger.start("backend", posts_to(proxy.url, "guess"))
-    time.sleep(0.3)
-    assert stranger._to_say     # it keeps trying: the token may be the one that is about to be changed
-    stranger.stop(5)
+    player("metric", name="person.seen", about="Somebody who used the app that day", subject="kind")
+    player("start", service="backend", url=proxy.url, token="secret")
+    for person in (24, 25, 24):
+        player("ok", name="person.seen", subject="user", once=f"{person} today")
+    assert player("flush", timeout=10)["taken"]
+    player("ok", name="person.seen", subject="user", once="25 today")
+    player("stop", timeout=10)
+    assert sql("SELECT points FROM ops.metric_days WHERE metric = 'person.seen'") == "2"
+
+
+def test_another_token(proxy: Proxy, players: Callable[[], Player]):
+    proxy.start()
+    stranger = players()
+    stranger("metric", name="m", about="A thing")
+    stranger("start", service="backend", url=proxy.url, token="guess", waits=[0.05])
+    stranger("failed", name="m", why="broken")
+    assert not stranger("flush", timeout=0.3)["taken"]      # it keeps trying: the token may be about to change
+    assert sql("SELECT count(*) FROM ops.metrics") == "0"

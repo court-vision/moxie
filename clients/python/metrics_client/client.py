@@ -217,8 +217,8 @@ class Client:
 
     def _send(self, post: Post) -> bool:
         with self._changed:
-            self._urgent = False
             batch = [self._queue[i] for i in range(min(len(self._queue), self._pace["full"]))]
+            self._urgent = any(self._queue[i]["outcome"] == "failed" for i in range(len(batch), len(self._queue)))
             self._sending = len(batch)
         if not batch:
             return True

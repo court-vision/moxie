@@ -69,7 +69,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Format
-        run: test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
 
       - name: Vet
         run: go vet ./...
@@ -77,16 +77,28 @@ jobs:
       - name: The service
         run: go test -race -count=1 ./...
 
+      - name: The Go client
+        working-directory: clients/go
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      # After the service's own tests: these run the service too, on the same database
       - name: The Python client
         working-directory: clients/python
         run: |
           pip install -q -r requirements-dev.txt
+          pyright
+          python -m pytest -q
+
+      # After the service's own tests: these run the service too, on the same database
+      - name: What every client does
+        working-directory: clients/cases
+        run: |
           pyright
           python -m pytest -q
 
