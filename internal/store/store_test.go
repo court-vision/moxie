@@ -14,29 +14,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/court-vision/moxie/internal/contract"
+	"github.com/court-vision/moxie/internal/testdb"
 )
 
-// The tests run as the role that the service has, on the schema as the backend's migration makes it: CI and the README
-// say how. TEST_ADMIN_URL is the owner, who empties the tables.
 func open(t *testing.T) (*Store, *pgxpool.Pool) {
 	t.Helper()
-	url, admin := os.Getenv("TEST_DATABASE_URL"), os.Getenv("TEST_ADMIN_URL")
-	if url == "" || admin == "" {
-		if os.Getenv("CI") != "" {
-			t.Fatal("TEST_DATABASE_URL and TEST_ADMIN_URL have to be set in CI")
-		}
-		t.Skip("TEST_DATABASE_URL and TEST_ADMIN_URL are not set")
-	}
-	ctx := context.Background()
-	owner, err := pgxpool.New(ctx, admin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(owner.Close)
-	if _, err := owner.Exec(ctx, `TRUNCATE ops.metrics, ops.metric_points, ops.metric_days, ops.alerts`); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(ctx, url)
+	url, owner := testdb.Open(t)
+	s, err := Open(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
 	}

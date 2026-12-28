@@ -21,6 +21,7 @@ import (
 	"github.com/court-vision/moxie/clients/go/metrics"
 	"github.com/court-vision/moxie/internal/jobs"
 	"github.com/court-vision/moxie/internal/notify"
+	"github.com/court-vision/moxie/internal/reads"
 	"github.com/court-vision/moxie/internal/serve"
 	"github.com/court-vision/moxie/internal/store"
 )
@@ -109,6 +110,11 @@ func run(cfg config) error {
 		return err
 	}
 	defer db.Close()
+	answers, err := reads.Open(cfg.databaseURL)
+	if err != nil {
+		return err
+	}
+	defer answers.Close()
 
 	var sender notify.Sender
 	if cfg.notifierURL != "" {
@@ -120,7 +126,7 @@ func run(cfg config) error {
 	teller := &notify.Teller{Alerts: db, Sender: sender, Owners: cfg.owners, Page: cfg.page, Log: log, Waits: notify.DefaultWaits}
 	changed := func() { teller.Wake(stopped) }
 	server := &serve.Server{
-		Store: db, Token: cfg.token, Log: log, Changed: changed,
+		Store: db, Token: cfg.token, Log: log, Changed: changed, Reads: answers,
 		Jobs:   jobs.Jobs{Store: db, Sender: sender, Owners: cfg.owners, Page: cfg.page, Log: log, Now: time.Now, Changed: changed},
 		Outage: &serve.Outage{Sender: sender, Owners: cfg.owners, Page: cfg.page, Log: log, After: 45 * time.Second, Now: time.Now},
 	}

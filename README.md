@@ -35,6 +35,7 @@ needs a table of its own.
 | `cmd/moxie` | The service. `moxie contract` writes what others may send it |
 | `internal/contract` | Those messages, and the only place they are written |
 | `internal/store` | The four tables: points, daily totals, alerts, and what each service measures |
+| `internal/reads` | What it answers about them. It can only read |
 | `internal/rules` | Whether a metric is a problem, from its latest points. The clients decide nothing |
 | `internal/notify` | Telling people, through the notification service |
 | `internal/jobs` | What comes round by the calendar: the morning's email, the clean-up, and the look for what has gone silent |
@@ -63,6 +64,22 @@ Two are for the calendar. Nothing here waits for a time of day, so something tha
   morning's email at 7:10 AM in New York, and `metrics-clean-up` lets go of old points at 5 AM. `metrics-silence` has no hour of
   its own: it is due when the first thing that may not be silent can have been so for too long, and it isn't among the timers
   while nothing has a rule for that. A job that runs twice does no harm.
+
+Four are for a page that shows what is going on (for us that is the ops dashboard, whose own service passes them on). With them
+nobody else has to know the tables:
+
+- `POST /v1/read/now`: the last 24 hours of everything, hour by hour, and what is wrong at this moment.
+- `POST /v1/read/metrics`: what is measured, with its rules, its days and its alerts, over so many days.
+- `POST /v1/read/totals`: points added up: how many, how many failed, how big. Told apart by service, metric, subject, outcome, why, a label
+  or a slice of time. A map of numbers in a point's `detail` can be added up too, by its name: the backend says there where a
+  request's time went.
+- `POST /v1/read/points`: the points themselves, the newest or the slowest.
+
+They take no query of anybody's own and know no other table: a question about people, games or money goes to whoever keeps those.
+
+A month of points is hundreds of megabytes, on a database that others need. So these reads share one connection, a query stops after
+five seconds, and more than a day is read point by point only if that is 10,000 points at most. Else the answer comes from the daily
+totals, and says so (`read`), or, for what the totals don't know, from as many of the last days as may be read (`since`).
 
 A 503 means hold on to it and send it again. A 4xx means that the same thing would only be refused again, but for a 401:
 that may be a token that is being changed.

@@ -587,8 +587,11 @@ type Alert struct {
 	Failures int
 }
 
-// columns are an alert as the struct has it. The kind is read from the key (rules.Key).
-const columns = `id, split_part(split_part(key, ' ', 3), ':', 1), service, metric, subject, title, what_to_do, coalesce(why, ''), opened_at, last_at, closed_at, failures`
+// KindOfAlert is the column of an alert's kind, which is read from its key (rules.Key).
+const KindOfAlert = `split_part(split_part(key, ' ', 3), ':', 1)`
+
+// columns are an alert as the struct has it.
+const columns = `id, ` + KindOfAlert + `, service, metric, subject, title, what_to_do, coalesce(why, ''), opened_at, last_at, closed_at, failures`
 
 // Untold are the critical alerts that nobody has heard of yet, and the ones that are over and nobody has heard that. One
 // that was over before it could be told is told as over: what became of the first message may only be unknown here. After a

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/court-vision/moxie/internal/contract"
 	"github.com/court-vision/moxie/internal/notify"
+	"github.com/court-vision/moxie/internal/reads"
 	"github.com/court-vision/moxie/internal/store"
 )
 
@@ -297,4 +299,69 @@ func TestWhoeverHeardOfAnOutageHearsThatItIsOver(t *testing.T) {
 			t.Errorf("told: %s, not %s", p.keys(), want)
 		}
 	})
+}
+
+// desk answers what it is told to, and keeps what it was asked.
+type desk struct {
+	err     error
+	metrics contract.AskMetrics
+	totals  contract.AskTotals
+	points  contract.AskPoints
+}
+
+func (d *desk) Now(context.Context) (contract.Now, error) { return contract.Now{}, d.err }
+func (d *desk) Metrics(_ context.Context, ask contract.AskMetrics) (contract.MetricsMeasured, error) {
+	d.metrics = ask
+	return contract.MetricsMeasured{}, d.err
+}
+func (d *desk) Totals(_ context.Context, ask contract.AskTotals) (contract.Totals, error) {
+	d.totals = ask
+	return contract.Totals{Read: contract.FromPoints}, d.err
+}
+func (d *desk) Points(_ context.Context, ask contract.AskPoints) (contract.PointsKept, error) {
+	d.points = ask
+	return contract.PointsKept{}, d.err
+}
+
+func TestWhatIsAskedOfTheReads(t *testing.T) {
+	d := &desk{}
+	s, _ := server(&fake{}, &phone{})
+	s.Reads = d
+	since, until := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+
+	w := ask(s, "/v1/read/totals", `{"services": ["backend"], "metrics": ["api.request"], "subject": "GET /v1/teams/{id}", "outcomes": ["failed"],
+		"labels": {"run": "a"}, "since": "2026-12-28T00:00:00Z", "until": "2026-12-29T00:00:00Z", "by": ["service", "why"],
+		"by_labels": ["vital"], "slice": 3600, "of": "service_ms", "different": "user", "maps": ["parts"]}`, "secret", false)
+	want := contract.AskTotals{
+		Which: contract.Which{Services: []string{"backend"}, Metrics: []string{"api.request"}, Subject: "GET /v1/teams/{id}",
+			Outcomes: []contract.Outcome{contract.Failed}, Labels: map[string]string{"run": "a"}, Since: since, Until: &until},
+		By: []contract.Apart{contract.ByService, contract.ByWhy}, ByLabels: []string{"vital"}, Slice: 3600, Of: "service_ms", Different: "user", Maps: []string{"parts"},
+	}
+	if w.Code != 200 || !reflect.DeepEqual(d.totals, want) {
+		t.Errorf("%d %s, asked %+v", w.Code, w.Body, d.totals)
+	}
+	if w := ask(s, "/v1/read/points", `{"since": "2026-12-28T00:00:00Z", "order": "slowest", "limit": 20}`, "secret", false); w.Code != 200 || d.points.Order != contract.Slowest || d.points.Until != nil {
+		t.Errorf("%d %s, asked %+v", w.Code, w.Body, d.points)
+	}
+	if w := ask(s, "/v1/read/metrics", `{"days": 30}`, "secret", false); w.Code != 200 || d.metrics.Days != 30 {
+		t.Errorf("%d %s, asked %+v", w.Code, w.Body, d.metrics)
+	}
+	for _, wrong := range [][2]string{
+		{"totals", `{}`}, {"totals", `{"since": "2026-12-28T00:00:00Z", "by": ["user"]}`}, {"totals", `{"since": "2026-12-28T00:00:00Z", "slice": 1}`},
+		{"metrics", `{"days": 4000}`}, {"points", `{"since": "2026-12-28T00:00:00Z", "limit": 100000}`},
+		{"points", `{"since": "2026-12-28T00:00:00Z", "limit": 1, "outcomes": ["lost"]}`}, {"points", `{"since": "2026-12-28T00:00:00Z", "limit": 1, "order": "oldest"}`},
+	} {
+		if w := ask(s, "/v1/read/"+wrong[0], wrong[1], "secret", false); w.Code != 422 {
+			t.Errorf("%s: %d", wrong, w.Code)
+		}
+	}
+	for err, code := range map[error]int{nil: 200, reads.ErrTooMany: 422, reads.ErrTooSlow: 504, errors.New("no database"): 503} {
+		d.err = err
+		if w := ask(s, "/v1/read/now", ``, "secret", false); w.Code != code || strings.Contains(w.Body.String(), "no database") {
+			t.Errorf("%v: %d %s", err, w.Code, w.Body)
+		}
+	}
+	if w := ask(s, "/v1/read/now", ``, "", false); w.Code != 401 {
+		t.Errorf("without the token: %d", w.Code)
+	}
 }

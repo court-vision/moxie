@@ -153,7 +153,8 @@ pub struct Points {
 pub struct Point {
     /// When it happened, not when it was sent. (RFC 3339).
     pub at: String,
-    /// Anything that helps to look into it. It is kept as it came, and nothing here reads it.
+    /// Anything that helps to look into it. It is kept as it came. Nothing here goes by it. Whoever
+    /// reads the totals can have an entry that is a map of numbers added up, by its name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<serde_json::Value>,
     /// The sender makes it up, so a batch that is sent twice is kept once.
