@@ -63,18 +63,29 @@ pub struct Metric {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Rule {
-    /// A label. The failures then have to come from so many different ones of it, whatever their
-    /// subject. Left out, each subject is looked at by itself.
+    /// For in_a_row: a label. The failures then have to come from so many different ones of it,
+    /// whatever their subject. Left out, each subject is looked at by itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub across: Option<String>,
-    /// How many in a row.
+    /// How many make a problem: in a row, or for often and over among the last ones. 1 for silent.
     pub count: i64,
     /// What to do about it. An alert that can't say so is noise.
     pub r#do: String,
+    /// For silent: how long nothing may come.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hours: Option<i64>,
     pub kind: RuleKind,
     pub level: Level,
+    /// For over: the most that a value should be, in the metric's unit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f64>,
+    /// For often and over: how many of the last ones are looked at, a week back at most. One that
+    /// was refused isn't among them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<i64>,
     /// Which subjects it is for. A rule that names none is for every subject that no other rule of
-    /// the metric names. A metric with a rule that goes across a label names none.
+    /// its kind names, and one for silence that names none is for all of them together. A metric
+    /// with a rule that goes across a label has no other in_a_row that names any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subjects: Option<Vec<String>>,
     /// What is wrong, in a few words.
@@ -87,6 +98,17 @@ pub enum RuleKind {
     /// So many failures one after another, with nothing that went well in between.
     #[serde(rename = "in_a_row")]
     InARow,
+    /// So many failures among the last ones, whatever went well in between. It is over once there
+    /// are half as many.
+    #[serde(rename = "often")]
+    Often,
+    /// So many of the last ones that went well had a value over a limit: it works, and it is slow.
+    /// It is over once there are half as many.
+    #[serde(rename = "over")]
+    Over,
+    /// Nothing for so many hours, not even a failure: it no longer runs. The next one ends it.
+    #[serde(rename = "silent")]
+    Silent,
 }
 
 /// How loud an alert is.
@@ -163,10 +185,10 @@ pub enum Outcome {
     /// It went as it should.
     #[serde(rename = "ok")]
     Ok,
-    /// A normal no. It is kept and counted, and no rule looks at it.
+    /// A normal no. It is kept and counted, and no rule takes it for a failure.
     #[serde(rename = "refused")]
     Refused,
-    /// It went wrong. Only this can open an alert.
+    /// It went wrong. The rules count these.
     #[serde(rename = "failed")]
     Failed,
 }

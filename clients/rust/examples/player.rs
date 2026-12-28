@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::http::{StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
-use metrics_client::{Check, InARow, Level, Metric, More, Settings, inside, more, on};
+use metrics_client::{Check, InARow, Level, Metric, More, Often, Over, Settings, Silent, inside, more, on};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_stream::StreamExt;
@@ -49,6 +49,14 @@ struct Order {
     at: Option<chrono::DateTime<chrono::FixedOffset>>,
     once: String,
 
+    // timed
+    wait: f64,
+    later: BTreeMap<String, Value>,
+    refused: String,
+    failed: String,
+    left_out: bool,
+    ends: String,
+
     // flush, stop
     timeout: f64,
 }
@@ -56,7 +64,11 @@ struct Order {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Alert {
+    kind: String,
     count: u32,
+    of: u32,
+    limit: f64,
+    hours: u32,
     across: String,
     level: String,
     title: String,
@@ -117,8 +129,21 @@ impl Player {
                 if !o.unit.is_empty() {
                     metric = metric.unit(kept(&o.unit));
                 }
-                let metric: &Metric =
-                    Box::leak(Box::new(metric.alerts(o.alerts.iter().map(alert).collect::<Vec<_>>().leak())));
+                let (mut rows, mut often, mut over, mut silent) = (vec![], vec![], vec![], vec![]);
+                for a in &o.alerts {
+                    let (level, title, advice) = (level(&a.level), kept(&a.title), kept(&a.r#do));
+                    let only: &[&str] = a.subjects.iter().map(|one| kept(one)).collect::<Vec<_>>().leak();
+                    match a.kind.as_str() {
+                        "often" => often.push(Often::new(a.count, a.of, level, title, advice).only_for(only)),
+                        "over" => over.push(Over::new(a.limit, a.count, a.of, level, title, advice).only_for(only)),
+                        "silent" => silent.push(Silent::new(a.hours, level, title, advice).only_for(only)),
+                        _ => {
+                            rows.push(InARow::new(a.count, level, title, advice).across(kept(&a.across)).only_for(only))
+                        }
+                    }
+                }
+                let metric = metric.alerts(rows.leak()).often(often.leak()).over(over.leak()).silent(silent.leak());
+                let metric: &Metric = Box::leak(Box::new(metric));
                 inside::declare(metric);
                 self.metrics.insert(o.name, metric);
             }
@@ -150,6 +175,12 @@ impl Player {
                     }
                 }
             }
+            "timed" => {
+                let metric = self.metrics[&o.name];
+                if !matches!(catch_unwind(AssertUnwindSafe(|| timed(metric, &o))), Ok(Ok(()))) {
+                    return json!({"raised": o.ends});
+                }
+            }
             "is" => return json!({"so": self.checks[&o.name].is(o.so, said(&o).why(&o.why))}),
             "serve" => return json!({"port": serve()}),
             other => return json!({"error": format!("no such thing: {other}")}),
@@ -167,12 +198,34 @@ fn level(name: &str) -> Level {
     if name == "critical" { Level::Critical } else { Level::Warning }
 }
 
-fn alert(a: &Alert) -> InARow {
-    let mut rule = InARow::new(a.count, level(&a.level), kept(&a.title), kept(&a.r#do));
-    if !a.across.is_empty() {
-        rule = rule.across(kept(&a.across));
+/// Something that takes `wait` seconds and ends as `ends` says.
+fn timed(metric: &Metric, o: &Order) -> Result<(), std::fmt::Error> {
+    let first = if o.subject.is_empty() { more() } else { on(&o.subject) };
+    let mut run = metric.begin(labeled(first, &o.labels));
+    std::thread::sleep(Duration::from_secs_f64(o.wait));
+    let later = labeled(more(), &o.later).detail(&o.detail).once(&o.once);
+    run.say(match o.value {
+        Some(value) => later.value(value),
+        None => later,
+    });
+    if o.left_out {
+        run.leave_out();
+        return Ok(());
     }
-    rule.only_for(a.subjects.iter().map(|one| kept(one)).collect::<Vec<_>>().leak())
+    if !o.refused.is_empty() {
+        run.refused(&o.refused);
+    }
+    if !o.failed.is_empty() {
+        run.failed(&o.failed);
+    }
+    match o.ends.as_str() {
+        "a normal no" if o.failed.is_empty() => run.refused("a normal no"),
+        "a crash" => panic!("words that nobody may keep"),
+        _ => {}
+    }
+    let how = if o.ends.is_empty() { Ok(()) } else { Err(std::fmt::Error) };
+    run.end(&how);
+    how
 }
 
 fn said(o: &Order) -> More {
@@ -180,18 +233,19 @@ fn said(o: &Order) -> More {
     if let Some(value) = o.value {
         said = said.value(value);
     }
-    for (name, value) in &o.labels {
-        said = match value {
-            Value::Null => said, // there is no such thing here
-            Value::String(text) => said.label(name, text),
-            Value::Number(n) if n.is_f64() => said.label(name, n.as_f64().unwrap()),
-            other => said.label(name, other),
-        };
-    }
     if let Some(at) = o.at {
         said = said.at(SystemTime::from(at));
     }
-    said.detail(&o.detail).once(&o.once)
+    labeled(said, &o.labels).detail(&o.detail).once(&o.once)
+}
+
+fn labeled(said: More, labels: &BTreeMap<String, Value>) -> More {
+    labels.iter().fold(said, |said, (name, value)| match value {
+        Value::Null => said, // there is no such thing here
+        Value::String(text) => said.label(name, text),
+        Value::Number(n) if n.is_f64() => said.label(name, n.as_f64().unwrap()),
+        other => said.label(name, other),
+    })
 }
 
 /// Answers a few routes, each request timed.

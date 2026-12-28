@@ -13,7 +13,8 @@ use axum::response::Response;
 use http_body::{Frame, SizeHint};
 
 use crate::messages::Level;
-use crate::metric::{InARow, Metric, on};
+use crate::metric::{Metric, on};
+use crate::rules::InARow;
 
 /// The same metric in every service and language, so a page can put them side by side.
 static REQUESTS: Metric =

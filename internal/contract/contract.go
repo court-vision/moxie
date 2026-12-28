@@ -23,8 +23,8 @@ const (
 func (Outcome) Schema(r huma.Registry) *huma.Schema {
 	return words(r, "Outcome", "How the thing that a point is about went.", [][2]string{
 		{"ok", "It went as it should."},
-		{"refused", "A normal no. It is kept and counted, and no rule looks at it."},
-		{"failed", "It went wrong. Only this can open an alert."},
+		{"refused", "A normal no. It is kept and counted, and no rule takes it for a failure."},
+		{"failed", "It went wrong. The rules count these."},
 	})
 }
 
@@ -145,11 +145,14 @@ const (
 )
 
 func (Job) Schema(r huma.Registry) *huma.Schema {
-	return words(r, "Job", "Work that comes round by the calendar.", [][2]string{
+	said := words(r, "Job", "Work that comes round by the calendar.", [][2]string{
 		{"metrics-morning", "One email with the warnings that nobody has heard of yet. None when there are none."},
 		{"metrics-clean-up", "The points of the days that are too long ago go. The daily totals stay."},
 		{"metrics-silence", "Something may have been silent for too long: it is due when the first one can be. Not among the timers while no metric has a rule for that."},
 	})
+	// The calendar has to know the job before the first metric with such a rule is declared
+	r.Map()["Job"].Extensions["x-readers-first"] = []string{string(Silence)}
+	return said
 }
 
 // Timer says when a job comes round.

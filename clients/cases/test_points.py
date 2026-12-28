@@ -39,11 +39,28 @@ def test_what_it_measures(player: Player, proxy: Proxy):
         {"name": "test.move", "about": "A move we sent", "subject": "source", "unit": "ms", "rules": [{"kind": "in_a_row", **RULE}]}]
 
 
+OFTEN = {"kind": "often", "count": 10, "of": 50, "level": "warning", "title": "It often fails", "do": "Look."}
+OVER = {"kind": "over", "count": 5, "of": 20, "limit": 8000.5, "level": "warning", "title": "It is slow", "do": "Look."}
+SILENT = {"kind": "silent", "hours": 26, "level": "critical", "title": "It no longer runs", "do": "Look."}
+
+
+def test_the_other_kinds_of_rule(player: Player, proxy: Proxy):
+    player("metric", name="engine.build", about="A build", alerts=[RULE, {**OFTEN, "subjects": ["b", "a"]}, OFTEN, OVER, SILENT])
+    player.start(proxy.url)
+    until(lambda: proxy.said, "the start")
+    assert proxy.said[0]["metrics"][0]["rules"] == [
+        {"kind": "in_a_row", **RULE}, {**OFTEN, "subjects": ["a", "b"]}, OFTEN, OVER, {**SILENT, "count": 1}]
+
+
 @pytest.mark.parametrize("wrong", [
     {"name": "ESPN move"}, {"name": "espn-move"}, {"name": ".x"}, {"name": "x" * 65}, {"about": "x" * 301}, {"subject": "x" * 65},
     {"unit": "x" * 17}, {"alerts": [{**RULE, "title": "x" * 121}]}, {"alerts": [{**RULE, "do": "x" * 501}]},
     {"alerts": [RULE, {"count": 1, "level": "warning", "title": "t", "do": "d", "subjects": ["a"]}]},
     {"alerts": [{"count": 1, "level": "warning", "title": "t", "do": "d", "subjects": [str(i) for i in range(201)]}]},
+    {"alerts": [{**RULE, "count": 0}]}, {"alerts": [{**RULE, "count": 101}]},
+    {"alerts": [{**OFTEN, "of": 9}]}, {"alerts": [{**OFTEN, "of": 501}]}, {"alerts": [{**OVER, "of": 4}]},
+    {"alerts": [{**SILENT, "hours": 0}]}, {"alerts": [{**SILENT, "hours": 337}]}, {"alerts": [{**SILENT, "title": "x" * 121}]},
+    {"alerts": [{**OFTEN, "subjects": [str(i) for i in range(201)]}]},
 ], ids=lambda wrong: next(iter(wrong)))
 def test_a_metric_that_the_proxy_would_refuse(player: Player, wrong: dict[str, Any]):
     assert "error" in player.tell("metric", **{"name": "test.wrong", "about": "A thing", **wrong})

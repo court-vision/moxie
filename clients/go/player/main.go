@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +28,9 @@ type order struct {
 	// metric, check
 	Name, About, Subject, Unit, Title string
 	Alerts                            []struct {
-		Count                    int
+		Kind                     string
+		Count, Of, Hours         int
+		Limit                    float64
 		Across, Level, Title, Do string
 		Subjects                 []string
 	}
@@ -44,6 +47,13 @@ type order struct {
 	Detail any
 	At     *time.Time
 	Once   string
+
+	// timed
+	Wait            float64
+	Later           map[string]any
+	Refused, Failed string
+	LeftOut         bool `json:"left_out"`
+	Ends            string
 
 	// flush, stop
 	Timeout float64
@@ -98,8 +108,19 @@ func play(o order) (said answer) {
 	case "metric":
 		spec := metrics.Spec{Name: o.Name, About: o.About, Subject: o.Subject, Unit: o.Unit}
 		for _, a := range o.Alerts {
-			spec.Alerts = append(spec.Alerts, metrics.InARow{Count: a.Count, Across: a.Across, Level: metrics.Level(a.Level),
-				Title: a.Title, Do: a.Do, Subjects: a.Subjects})
+			level := metrics.Level(a.Level)
+			switch a.Kind {
+			case "often":
+				spec.Often = append(spec.Often, metrics.Often{Count: a.Count, Of: a.Of, Level: level, Title: a.Title, Do: a.Do, Subjects: a.Subjects})
+			case "over":
+				spec.Over = append(spec.Over, metrics.Over{Limit: a.Limit, Count: a.Count, Of: a.Of, Level: level, Title: a.Title, Do: a.Do,
+					Subjects: a.Subjects})
+			case "silent":
+				spec.Silent = append(spec.Silent, metrics.Silent{Hours: a.Hours, Level: level, Title: a.Title, Do: a.Do, Subjects: a.Subjects})
+			default:
+				spec.Alerts = append(spec.Alerts, metrics.InARow{Count: a.Count, Across: a.Across, Level: level, Title: a.Title, Do: a.Do,
+					Subjects: a.Subjects})
+			}
 		}
 		made[o.Name] = metrics.New(spec)
 	case "check":
@@ -116,6 +137,10 @@ func play(o order) (said answer) {
 				metric.Failed(o.Why, more(o)...)
 			}
 		}
+	case "timed":
+		if err := timed(o); err != nil {
+			return answer{"raised": err.Error()}
+		}
 	case "is":
 		return answer{"so": checks[o.Name].Is(o.So, append(more(o), metrics.Why(o.Why))...)}
 	case "serve":
@@ -124,6 +149,50 @@ func play(o order) (said answer) {
 		return answer{"error": "no such thing: " + o.Do}
 	}
 	return answer{}
+}
+
+type lost struct{}
+
+func (lost) Error() string { return "words that nobody may keep" }
+
+// timed is something that takes Wait seconds and ends as Ends says.
+func timed(o order) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("a crash")
+		}
+	}()
+	return func() (err error) {
+		said := o
+		said.Value, said.Detail, said.Once = nil, nil, ""
+		run := made[o.Name].Begin(more(said)...)
+		defer run.End(&err)
+		time.Sleep(seconds(o.Wait))
+		run.Say(more(order{Value: o.Value, Detail: o.Detail, Once: o.Once, Labels: o.Later})...)
+		if o.Refused != "" {
+			run.Refused(o.Refused)
+		}
+		if o.Failed != "" {
+			run.Failed(o.Failed)
+		}
+		if o.LeftOut {
+			run.LeaveOut()
+		}
+		switch o.Ends {
+		case "a normal no":
+			if o.Failed == "" {
+				run.Refused("a normal no")
+			}
+			return lost{}
+		case "an error":
+			return fmt.Errorf("words that nobody may keep: %w", lost{})
+		case "a crash":
+			panic("words that nobody may keep")
+		case "called off":
+			return fmt.Errorf("words that nobody may keep: %w", context.Canceled)
+		}
+		return nil
+	}()
 }
 
 func more(o order) []metrics.More {

@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Callable, Generator
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -80,6 +81,11 @@ class Proxy:
         except OSError:
             return False
 
+    def ask(self, path: str) -> dict[str, Any]:
+        request = urllib.request.Request(self.url + path, b"{}", {"Authorization": "Bearer secret", "Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return json.load(answer)
+
     def stop(self) -> None:
         if self.running:
             self.running.terminate()
@@ -147,6 +153,39 @@ def test_an_alert_reaches_a_phone_once(proxy: Proxy, phone: Phone, player: Playe
     assert "still no reason" in first["body"] and "What to do: Look at one." in first["body"]
     assert second["title"] == "Recovered: Moves fail" and second["tag"] == first["tag"] and second["key"] != first["key"]
     assert sql("SELECT concat_ws(' ', points, ok, refused, failed) FROM ops.metric_days") == "6 1 1 4"
+
+
+def test_one_that_fails_now_and_then_and_one_that_is_slow(proxy: Proxy, phone: Phone, player: Player):
+    more: Any = {"count": 3, "of": 10, "level": "critical", "do": "Look at one."}
+    proxy.start()
+    player("metric", name="espn.move", about="A move", subject="source", unit="ms", alerts=[
+        {**more, "kind": "often", "title": "Moves often fail"}, {**more, "kind": "over", "limit": 40, "title": "Moves are slow"},
+        {"kind": "silent", "hours": 26, "level": "critical", "title": "No move for a day", "do": "Look at the clock."}])
+    player("start", service="backend", url=proxy.url, token="secret")
+
+    def moves(*ends: str, slow: bool = False) -> None:
+        for how in ends:
+            player("timed", name="espn.move", subject="pickup", wait=0.05 if slow else 0, **({"ends": how} if how else {}))
+        assert player("flush", timeout=10)["taken"]
+
+    moves("an error", "", "an error", "", "a normal no", "")
+    assert phone.asked == 0
+    moves("an error")
+    until(lambda: phone.got, "that they often fail")
+    moves("", "", slow=True)
+    moves("")
+    assert len(phone.got) == 1
+    moves("", slow=True)
+    until(lambda: len(phone.got) == 2, "that they are slow")
+    often, slow = phone.got
+    assert often["title"] == "Moves often fail: pickup" and "3 of the last 6 failed, the newest of them with: " in often["body"]
+    assert slow["title"] == "Moves are slow: pickup" and "3 of the last 7 were over 40 ms, the newest of them at 5" in slow["body"]
+    moves(*[""] * 9)
+    until(lambda: len(phone.got) == 4, "that both recovered")
+    assert sorted(message["title"] for message in phone.got[2:]) == ["Recovered: Moves are slow: pickup", "Recovered: Moves often fail: pickup"]
+    # The calendar hears when the first silence can be, which nobody else asks for
+    due = {timer["job"]: datetime.fromisoformat(timer["due_at"]) for timer in proxy.ask("/v1/timers")["timers"]}
+    assert timedelta(hours=25) < due["metrics-silence"] - datetime.now(timezone.utc) < timedelta(hours=26)
 
 
 @pytest.mark.needs("once")

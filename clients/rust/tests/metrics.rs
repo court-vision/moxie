@@ -58,3 +58,33 @@ fn a_time_that_cant_be_written_is_left_out() {
     MOVES.ok(more().at(std::time::UNIX_EPOCH + Duration::from_millis(1500)));
     assert_eq!(heard.points().iter().map(|p| p.at.as_str()).collect::<Vec<_>>(), ["1970-01-01T00:00:01.500000Z"]);
 }
+
+#[test]
+fn a_run_ends_as_what_it_made_does() {
+    #[derive(Debug)]
+    #[allow(dead_code)] // what it holds is what nobody may keep
+    struct Lost(&'static str);
+
+    let heard = recording();
+    MOVES.begin(on("run")).end(&Ok::<_, Lost>(7));
+    MOVES.begin(on("run")).end(&Err::<(), _>(Lost("somebody's words")));
+    MOVES.begin(on("run")).end(&Err::<(), _>(vec![std::fmt::Error]));
+    drop(MOVES.begin(on("run")));
+    let broke = std::panic::catch_unwind(|| {
+        let _run = MOVES.begin(on("run"));
+        panic!("somebody's words");
+    });
+    assert!(broke.is_err());
+    let points: Vec<_> = heard.points().into_iter().filter(|p| p.subject.as_deref() == Some("run")).collect();
+    assert_eq!(
+        points.iter().map(|p| (p.outcome, p.why.as_deref())).collect::<Vec<_>>(),
+        [
+            (Outcome::Ok, None),
+            (Outcome::Failed, Some("Lost")),
+            (Outcome::Failed, Some("Vec<core::fmt::Error>")),
+            (Outcome::Failed, Some("it ended without a word")),
+            (Outcome::Failed, Some("it panicked")),
+        ]
+    );
+    assert!(points.iter().all(|p| p.value.is_some_and(|took| (0.0..5000.0).contains(&took))));
+}
