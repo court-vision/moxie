@@ -168,20 +168,36 @@ func TestNothingIsSilentWhileWeCouldntHear(t *testing.T) {
 	}
 }
 
-func TestABatchThatWasLostWhileALookWaitedForIt(t *testing.T) {
+func TestABatchThatIsLostWhileALookWaitsForIt(t *testing.T) {
 	s, db := open(t)
 	start := now().Add(-5 * time.Hour)
 	s.at(start)
 	s.mustSay(t, contract.Metric{Name: "m", About: "a thing", Rules: []contract.Rule{silent(3)}})
-	s.at(start.Add(4 * time.Hour))
-	batch, err := db.Begin(t.Context())
+	late := start.Add(4 * time.Hour)
+	s.mustTake(t, point("another", "", contract.OK, late)) // so the day has its table
+	s.at(late)
+	inTheWay, err := db.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = batch.Rollback(context.Background()) }()
-	if err := lock(t.Context(), batch, "backend"); err != nil {
+	defer func() { _ = inTheWay.Rollback(context.Background()) }()
+	if _, err := inTheWay.Exec(t.Context(), `LOCK TABLE ops.metric_points IN ACCESS EXCLUSIVE MODE`); err != nil {
 		t.Fatal(err)
 	}
+	waits := func(kind string) {
+		for one[int](t, db, `
+			SELECT count(*) FROM pg_locks
+			WHERE locktype = $1 AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`, kind) == 0 {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	ctx, lose := context.WithCancel(t.Context())
+	lost := make(chan error, 1)
+	go func() {
+		_, err := s.Take(ctx, contract.Points{Service: "backend", Points: []contract.Point{point("m", "", contract.OK, late)}})
+		lost <- err
+	}()
+	waits("relation") // it has the service's lock, and can't save
 	type found struct {
 		opened int
 		next   *time.Time
@@ -192,14 +208,15 @@ func TestABatchThatWasLostWhileALookWaitedForIt(t *testing.T) {
 		opened, next, err := s.Silence(t.Context())
 		looked <- found{opened, next, err}
 	}()
-	for one[int](t, db, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`) == 0 {
-		time.Sleep(5 * time.Millisecond)
+	waits("advisory")
+	lose()
+	if err := <-lost; err == nil {
+		t.Fatal("it was saved")
 	}
-	s.missed()
-	if err := batch.Rollback(t.Context()); err != nil {
+	if err := inTheWay.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-looked; got.err != nil || got.opened != 0 || got.next == nil || got.next.Sub(s.now()) > together {
+	if got := <-looked; got.err != nil || got.opened != 0 || got.next == nil || got.next.Sub(late) > together {
 		t.Errorf("%+v", got)
 	}
 }

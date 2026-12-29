@@ -149,6 +149,7 @@ func (s *Store) makeDays(ctx context.Context, points []contract.Point) error {
 			continue
 		}
 		if _, err := s.pool.Exec(ctx, `SELECT ops.metric_points_day($1::text::date)`, day); err != nil {
+			s.deaf = s.now() // before a look for silence that waits for `mu` can go on
 			return fmt.Errorf("a table for %s: %w", day, err)
 		}
 		s.days[day] = true
