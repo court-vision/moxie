@@ -78,17 +78,17 @@ func (r *Run) End(err *error) {
 
 func (r *Run) end(took time.Duration, err error, broke bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.over {
-		return
-	}
+	over, outcome, why, said := r.over, r.outcome, r.why, slices.Clone(r.more)
 	r.over = true
+	r.mu.Unlock() // an error's own code runs from here on, and may have more to say of the run
 	switch {
-	case r.outcome != "":
+	case over:
+		return
+	case outcome != "":
 	case broke:
-		r.outcome, r.why = metrics.OutcomeFailed, "it panicked"
+		outcome, why = metrics.OutcomeFailed, "it panicked"
 	default:
-		r.outcome, r.why = ended(err)
+		outcome, why = ended(err)
 	}
 	var more []More
 	switch r.metric.unit {
@@ -97,7 +97,7 @@ func (r *Run) end(took time.Duration, err error, broke bool) {
 	case "s":
 		more = append(more, Value(took.Seconds()))
 	}
-	r.metric.add(r.outcome, r.why, append(more, r.more...))
+	r.metric.add(outcome, why, append(more, said...))
 }
 
 // ended is how something ended, by its error. Asking an error what is in it runs code of its own, which panics on a nil of its type

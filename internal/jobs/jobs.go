@@ -18,6 +18,7 @@ type Store interface {
 	Morning(ctx context.Context) (store.Morning, error)
 	ToldMorning(ctx context.Context, m store.Morning) error
 	DropOldDays(ctx context.Context) (int, error)
+	// Silence says how many it opened also when it then fails
 	Silence(ctx context.Context) (opened int, next *time.Time, err error)
 	SilenceDue(ctx context.Context) (*time.Time, error)
 }
@@ -92,11 +93,11 @@ func (j Jobs) Run(ctx context.Context, job contract.Job) (contract.JobDone, erro
 // finds none.
 func (j Jobs) silence(ctx context.Context) (contract.JobDone, error) {
 	opened, next, err := j.Store.Silence(ctx)
-	if err != nil {
-		return contract.JobDone{}, err
-	}
 	if opened > 0 {
 		j.Changed()
+	}
+	if err != nil {
+		return contract.JobDone{}, err
 	}
 	due := j.Now().Add(24 * time.Hour)
 	if next != nil {

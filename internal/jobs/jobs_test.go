@@ -140,7 +140,10 @@ func TestSilence(t *testing.T) {
 			t.Errorf("%+v %v, told %d times", done, err, told)
 		}
 	}
-	if _, err := all(&table{err: errors.New("locked")}, nil, now).Run(t.Context(), contract.Silence); err == nil {
-		t.Error("one that failed is done")
+	told := 0
+	j := all(&table{err: errors.New("locked"), silent: 1}, nil, now)
+	j.Changed = func() { told++ }
+	if _, err := j.Run(t.Context(), contract.Silence); err == nil || told != 1 {
+		t.Errorf("one that opened an alert and then failed: %v, told %d times", err, told)
 	}
 }

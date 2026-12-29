@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -25,8 +24,8 @@ type Reading struct {
 	CPU    *float64 // in percent of one core, since the look before
 }
 
-// Meter looks again and again. It keeps the processor time that the last look found.
-type Meter struct{ last atomic.Pointer[took] }
+// Meter looks again and again, one look at a time. It keeps the processor time that the last one found.
+type Meter struct{ last *took }
 
 type took struct {
 	at   time.Time
@@ -58,7 +57,8 @@ func (m *Meter) Look(root string, now time.Time) Reading {
 }
 
 func (m *Meter) busy(now took) *float64 {
-	before := m.last.Swap(&now)
+	before := m.last
+	m.last = &now
 	if before == nil || now.used < before.used || !now.at.After(before.at) { // the first, or it started again
 		return nil
 	}

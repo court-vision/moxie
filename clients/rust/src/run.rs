@@ -52,12 +52,7 @@ impl Run<'_> {
     /// It ended: well, or with an error, whose reason is its type and not what it says, which may be a person's or a provider's
     /// words.
     pub fn end<T, E>(mut self, how: &Result<T, E>) {
-        let failed = how.as_ref().err().map(|_| {
-            let name = std::any::type_name::<E>();
-            let generic = name.find('<').unwrap_or(name.len()); // the path of what is in it isn't its own
-            name[name[..generic].rfind("::").map_or(0, |at| at + 2)..].to_string()
-        });
-        self.tell(failed);
+        self.tell(how.as_ref().err().map(|_| without_paths(std::any::type_name::<E>())));
     }
 
     /// It wasn't one of these after all, such as when there was nothing to do.
@@ -80,6 +75,18 @@ impl Run<'_> {
             (None, None) => self.metric.ok(more),
         }
     }
+}
+
+/// A type's name without the module of anything in it: `(Lost, [Error; 2])`.
+fn without_paths(name: &str) -> String {
+    let mut parts = name.split("::");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        // The word that ends right before a `::` is a module
+        out.truncate(out.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len());
+        out.push_str(part);
+    }
+    out
 }
 
 impl Drop for Run<'_> {

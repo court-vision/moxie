@@ -148,6 +148,9 @@ func Key(service, metric string, rule contract.Rule, subject string) string {
 		many += "/" + strconv.Itoa(rule.Of) + ">" + strconv.FormatFloat(*rule.Limit, 'g', -1, 64)
 	case contract.Silent:
 		many = strconv.Itoa(rule.Hours) + "h"
+		if len(rule.Subjects) == 0 { // and a rule for what has no subject is another one
+			many += " of all"
+		}
 	}
 	return fmt.Sprintf("%s %s %s:%s:%q:%s %q", service, metric, rule.Kind, many, rule.Across, rule.Level, Subject(rule, subject))
 }

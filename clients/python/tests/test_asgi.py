@@ -1,6 +1,8 @@
 """The request timer, on a real app and on what no framework would do."""
 
 import asyncio
+import subprocess
+import sys
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
 from typing import Any
@@ -12,6 +14,7 @@ from fastapi.responses import StreamingResponse
 
 from metrics_client import recording
 from metrics_client.asgi import REQUESTS, Timed
+from metrics_client.hardware import Container, Reading
 
 
 def an_app() -> FastAPI:
@@ -212,3 +215,21 @@ def test_it_is_the_same_metric_in_every_service():
              "do": "Look at the service's logs for that route, at the time of the last failure."},
             {"kind": "often", "count": 10, "of": 50, "level": "warning", "title": "A route often fails",
              "do": "Its page has the failed ones, with what they answered and when. The service's logs say why."}]}
+
+
+def test_a_service_without_starlette_can_say_what_it_answered():
+    subprocess.run([sys.executable, "-c", "import sys; sys.modules['starlette'] = None; from metrics_client.asgi import answered"], check=True)
+
+
+def test_one_look_at_a_time():
+    seen: list[Reading] = []
+
+    def read(path: str) -> str:
+        if len(seen) < 1:
+            seen.append(container.look())       # another who asks while this one looks
+        return "usage_usec 1000000" if path.endswith("cpu.stat") else "5000000"
+
+    container = Container(read)
+    whole = container.look()
+    assert (seen[0].memory, seen[0].cpu, whole.memory) == (None, None, 5.0)
+    assert container.look().cpu == 0

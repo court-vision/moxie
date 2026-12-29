@@ -109,6 +109,9 @@ There are four kinds of rule, and a metric may have several of each:
   calendar next asks for the timers. For two minutes after a start, and after a save that failed, nothing is called silent:
   what the senders held may still be on its way.
 
+A new kind of rule goes live here before a service declares one: a server that doesn't know a kind refuses that service's whole
+list, and the service then has no alerts.
+
 A rule counts the points that are kept. For something that comes round once a week, ask for no more than four in a row.
 
 **Which one for what matters most?** Start with `in_a_row`, critical, for what can't go wrong three times. Add `often` where one in
@@ -142,7 +145,8 @@ Rust. Put it around the one call that matters, and it says one point, once:
   never its words, which may be a person's or a provider's.
 - What the code says goes first: `refused` for a normal no, `failed` for an answer that came and is no good. Python also takes
   the types of error that are a normal no. `leave_out` is for when there was nothing to do after all.
-- What was cancelled is refused, as "called off". So a time limit goes inside of a run, where giving up is a failure.
+- What was cancelled is refused, as "called off". So a time limit goes inside a run, where giving up is a failure. Rust can't tell
+  a future that is dropped from an early return, so there it has failed.
 
 ### Python
 

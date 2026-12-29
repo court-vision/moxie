@@ -213,9 +213,11 @@ fn timed(metric: &Metric, o: &Order) -> Result<(), std::fmt::Error> {
         Some(value) => later.value(value),
         None => later,
     });
+    let how = if o.ends.is_empty() { Ok(()) } else { Err(std::fmt::Error) };
     if o.left_out {
         run.leave_out();
-        return Ok(());
+        assert!(o.ends != "a crash", "words that nobody may keep");
+        return how;
     }
     if !o.refused.is_empty() {
         run.refused(&o.refused);
@@ -228,7 +230,6 @@ fn timed(metric: &Metric, o: &Order) -> Result<(), std::fmt::Error> {
         "a crash" => panic!("words that nobody may keep"),
         _ => {}
     }
-    let how = if o.ends.is_empty() { Ok(()) } else { Err(std::fmt::Error) };
     run.end(&how);
     how
 }

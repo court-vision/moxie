@@ -121,7 +121,10 @@ def test_a_rule_for_some_subjects():
 
 def test_a_rule_that_the_proxy_wouldnt_take():
     more: Any = {"level": "warning", "title": "t", "do": "d"}
-    for wrong in (often(3, of=2, **more), over(1, count=3, of=2, **more), over(float("nan"), count=1, of=2, **more), silent(400, **more)):
+    endless: Any = {"kind": "silent", "count": 1, **more}
+    across: Any = {**often(3, of=9, **more), "across": "team"}
+    for wrong in (often(3, of=2, **more), over(1, count=3, of=2, **more), over(float("nan"), count=1, of=2, **more), silent(400, **more),
+                  endless, across):
         with pytest.raises(ValueError, match="rules.wrong: a rule"):
             metric("rules.wrong", "x", alert=wrong)
     # Only rules for so many in a row can't have one across a label beside one for some subjects
@@ -175,6 +178,23 @@ def test_one_run_that_is_used_twice():
     assert [(p.get("subject"), p.get("labels")) for p in points] == [("pickup", {"team": "25"})] * 2
     first, second = (p.get("value", 0) for p in points)
     assert second < 20 <= first
+
+
+def test_what_is_said_of_a_run_is_for_one_use():
+    with recording() as points:
+        run = MOVES.timed(team=25)
+        run.say(lane="early")
+        with run:
+            run.say(value=7, detail="more")
+            run.failed("no answer")
+        with run:
+            run.leave_out()
+        with run:
+            pass
+    first, second = points
+    assert (first["outcome"], first.get("value"), first.get("labels")) == ("failed", 7, {"team": "25", "lane": "early"})
+    assert (second["outcome"], second.get("labels"), "detail" in second) == ("ok", {"team": "25"}, False)
+    assert second.get("value", 7) < 5
 
 
 def test_timing_never_raises():

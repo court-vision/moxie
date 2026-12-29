@@ -11,7 +11,8 @@ import (
 )
 
 var (
-	own hardware.Meter
+	own     hardware.Meter
+	looking sync.Mutex // held by who looks, from reading the time until the meter has what it found
 
 	// A service that never looks doesn't say that it measures these
 	memory = sync.OnceValue(func() *Metric {
@@ -27,10 +28,14 @@ var (
 )
 
 // Hardware measures how much memory and processor the service's container takes now, as service.memory and service.cpu. It keeps
-// no time: whoever has a clock says when. ServeHardware is how one asks from outside.
+// no time: whoever has a clock says when. ServeHardware is how one asks from outside. While one looks, another has nothing to add.
 //
 // Where Linux keeps no such files, nothing is measured.
 func Hardware() {
+	if !looking.TryLock() {
+		return
+	}
+	defer looking.Unlock()
 	here := host.Own()
 	now := here.Now()
 	seen := own.Look(here.Root, now)

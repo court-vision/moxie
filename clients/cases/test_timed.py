@@ -77,6 +77,7 @@ def test_what_is_only_known_later(sender: Player, proxy: Proxy):
 
 def test_one_that_is_left_out(sender: Player, proxy: Proxy):
     for ends in (None, "an error", "a crash"):
-        sender("timed", name="test.move", left_out=True, **({"ends": ends} if ends else {}))
+        how = sender("timed", name="test.move", left_out=True, **({"ends": ends} if ends else {}))
+        assert bool(how.get("raised")) == bool(ends)
     sender("ok", name="test.move", subject="the only one")
     assert [point.get("subject") for point in points(sender, proxy)] == ["the only one"]

@@ -62,12 +62,17 @@ func (s *Store) since(before []watch, metric string, rule contract.Rule) *time.T
 	}
 	now := s.now()
 	for _, w := range before {
-		if w.metric == metric && w.rule.Hours == rule.Hours && slices.Equal(w.rule.Subjects, rule.Subjects) &&
+		if w.metric == metric && w.rule.Hours == rule.Hours && sameSubjects(w.rule.Subjects, rule.Subjects) &&
 			w.rule.Since != nil && (w.gone == nil || w.gone.After(now.Add(-time.Hour))) {
 			return w.rule.Since
 		}
 	}
 	return &now
+}
+
+// sameSubjects says whether two rules are for the same ones, in whatever order.
+func sameSubjects(a, b []string) bool {
+	return slices.Equal(slices.Compact(slices.Sorted(slices.Values(a))), slices.Compact(slices.Sorted(slices.Values(b))))
 }
 
 func hoursOf(rule contract.Rule) time.Duration { return time.Duration(rule.Hours) * time.Hour }
@@ -116,14 +121,18 @@ func quiet(ctx context.Context, tx pgx.Tx, service string, watches []watch) ([]q
 	return out, nil
 }
 
-// Silence looks for what no longer runs, and opens an alert for each. It says how many it opened, and when the next one can be:
-// no time, while no metric has a rule for it.
+// caughtUp is when what we may not have heard has had the time to come again.
+func (s *Store) caughtUp() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deaf.Add(catchUp)
+}
+
+// Silence looks for what no longer runs, and opens an alert for each. It says how many it opened, also when it then fails, and when
+// the next one can be: no time, while no metric has a rule for it.
 func (s *Store) Silence(ctx context.Context) (opens int, next *time.Time, err error) {
 	now := s.now()
-	s.mu.Lock()
-	ready := s.deaf.Add(catchUp)
-	s.mu.Unlock()
-	if ready.After(now) {
+	if ready := s.caughtUp(); ready.After(now) {
 		return 0, &ready, nil
 	}
 	opens, next, err = s.silence(ctx, true)
@@ -150,20 +159,27 @@ func (s *Store) silence(ctx context.Context, opening bool) (opens int, next *tim
 		return 0, nil, err
 	}
 	for _, service := range services {
-		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var n int
+		var due *time.Time
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) (err error) {
 			if opening { // and no batch is saved meanwhile, which could bring the very one that is missing
 				if err := lock(ctx, tx, service); err != nil {
 					return err
 				}
+				// The one that had the lock before us may not have been saved
+				if ready := s.caughtUp(); ready.After(s.now()) {
+					due = &ready
+					return nil
+				}
 			}
-			n, due, err := s.silentIn(ctx, tx, service, opening)
-			if opens += n; due != nil && (next == nil || due.Before(*next)) {
-				next = due
-			}
+			n, due, err = s.silentIn(ctx, tx, service, opening)
 			return err
 		})
-		if err != nil {
-			return 0, nil, err
+		if err != nil { // each service is by itself, so what is open of the others stays
+			return opens, nil, err
+		}
+		if opens += n; due != nil && (next == nil || due.Before(*next)) {
+			next = due
 		}
 	}
 	return opens, next, nil

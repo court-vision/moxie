@@ -4,6 +4,7 @@ one end comes out as rows and as one message, also when the proxy is replaced or
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -179,7 +180,9 @@ def test_one_that_fails_now_and_then_and_one_that_is_slow(proxy: Proxy, phone: P
     until(lambda: len(phone.got) == 2, "that they are slow")
     often, slow = phone.got
     assert often["title"] == "Moves often fail: pickup" and "3 of the last 6 failed, the newest of them with: " in often["body"]
-    assert slow["title"] == "Moves are slow: pickup" and "3 of the last 7 were over 40 ms, the newest of them at 5" in slow["body"]
+    assert slow["title"] == "Moves are slow: pickup"
+    newest = re.search(r"3 of the last 7 were over 40 ms, the newest of them at ([\d.]+) ms", slow["body"])
+    assert newest and float(newest[1]) > 40
     moves(*[""] * 9)
     until(lambda: len(phone.got) == 4, "that both recovered")
     assert sorted(message["title"] for message in phone.got[2:]) == ["Recovered: Moves are slow: pickup", "Recovered: Moves often fail: pickup"]

@@ -23,13 +23,14 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable, Collection, MutableMapping
 from datetime import datetime, timezone
-from typing import Any, Optional
-
-from starlette.requests import Request
-from starlette.responses import Response
+from typing import TYPE_CHECKING, Any, Optional
 
 from metrics_client.client import token_is
 from metrics_client.metrics import in_a_row, metric, often
+
+if TYPE_CHECKING:       # only `when_asked` needs Starlette
+    from starlette.requests import Request
+    from starlette.responses import Response
 
 REQUESTS = metric("api.request", "A request that a service answered", subject="route", unit="ms", alert=[
     in_a_row(5, level="warning", title="A route keeps failing",
@@ -117,6 +118,8 @@ class Timed:
 def when_asked(look: Callable[[], None]) -> Callable[[Request], Awaitable[Response]]:
     """A route by which a clock has the service take a look. Who asks brings the token that `start` was given, as a bearer.
     `look` is `hardware.look`, or one of the service's own at something that can't measure itself."""
+    from starlette.responses import Response
+
     async def answer(request: Request) -> Response:
         kind, _, token = request.headers.get("authorization", "").partition(" ")
         if kind != "Bearer" or not token_is(token):

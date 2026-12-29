@@ -122,3 +122,24 @@ func TestARuleThatTheProxyWouldntTake(t *testing.T) {
 		}()
 	}
 }
+
+// talkative has more to say of the run once somebody asks what it is.
+type talkative struct{ run *metrics.Run }
+
+func (talkative) Error() string { return "somebody's words" }
+func (e talkative) Is(error) bool {
+	e.run.Say(metrics.Label("lane", "late"))
+	return false
+}
+
+func TestAnErrorThatSaysMoreOfTheRun(t *testing.T) {
+	m := metrics.New(metrics.Spec{Name: "test.talkative", About: "A thing"})
+	points := recorded(t, func() {
+		run := m.Begin(metrics.Label("team", 25))
+		var err error = talkative{run}
+		run.End(&err)
+	})
+	if len(points) != 1 || points[0].Outcome != "failed" || why(points[0]) != "metrics_test.talkative" {
+		t.Errorf("%+v", points)
+	}
+}

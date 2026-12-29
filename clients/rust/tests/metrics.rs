@@ -69,6 +69,8 @@ fn a_run_ends_as_what_it_made_does() {
     MOVES.begin(on("run")).end(&Ok::<_, Lost>(7));
     MOVES.begin(on("run")).end(&Err::<(), _>(Lost("somebody's words")));
     MOVES.begin(on("run")).end(&Err::<(), _>(vec![std::fmt::Error]));
+    MOVES.begin(on("run")).end(&Err::<(), _>((Lost("somebody's words"), [std::fmt::Error; 2])));
+    MOVES.begin(on("run")).end(&Err::<(), Box<dyn std::error::Error>>(Box::new(std::fmt::Error)));
     drop(MOVES.begin(on("run")));
     let broke = std::panic::catch_unwind(|| {
         let _run = MOVES.begin(on("run"));
@@ -81,7 +83,9 @@ fn a_run_ends_as_what_it_made_does() {
         [
             (Outcome::Ok, None),
             (Outcome::Failed, Some("Lost")),
-            (Outcome::Failed, Some("Vec<core::fmt::Error>")),
+            (Outcome::Failed, Some("Vec<Error>")),
+            (Outcome::Failed, Some("(Lost, [Error; 2])")),
+            (Outcome::Failed, Some("Box<dyn Error>")),
             (Outcome::Failed, Some("it ended without a word")),
             (Outcome::Failed, Some("it panicked")),
         ]

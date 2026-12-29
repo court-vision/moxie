@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -121,7 +122,14 @@ func TestSilenceOfSomeSubjects(t *testing.T) {
 	if opened, next := s.mustLook(t); opened != 0 || next != 3*time.Hour {
 		t.Errorf("after a day off the list %d opened, the next look is in %s", opened, next)
 	}
-	// So does another limit
+	// The same ones in another order are the same
+	m.Rules = []contract.Rule{silent(3, "schedule", "news")}
+	s.at(start.Add(31 * time.Hour))
+	s.mustSay(t, m)
+	if opened, next := s.mustLook(t); opened != 0 || next != 2*time.Hour {
+		t.Errorf("in another order %d opened, the next look is in %s", opened, next)
+	}
+	// Another limit starts over
 	m.Rules = []contract.Rule{silent(4, "news", "schedule")}
 	s.at(start.Add(33 * time.Hour))
 	s.mustSay(t, m)
@@ -157,5 +165,58 @@ func TestNothingIsSilentWhileWeCouldntHear(t *testing.T) {
 	s.deaf = s.now().Add(-catchUp)
 	if _, _, err := s.Silence(t.Context()); err == nil || errors.Is(err, t.Context().Err()) {
 		t.Errorf("without a database: %v", err)
+	}
+}
+
+func TestABatchThatWasLostWhileALookWaitedForIt(t *testing.T) {
+	s, db := open(t)
+	start := now().Add(-5 * time.Hour)
+	s.at(start)
+	s.mustSay(t, contract.Metric{Name: "m", About: "a thing", Rules: []contract.Rule{silent(3)}})
+	s.at(start.Add(4 * time.Hour))
+	batch, err := db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = batch.Rollback(context.Background()) }()
+	if err := lock(t.Context(), batch, "backend"); err != nil {
+		t.Fatal(err)
+	}
+	type found struct {
+		opened int
+		next   *time.Time
+		err    error
+	}
+	looked := make(chan found, 1)
+	go func() {
+		opened, next, err := s.Silence(t.Context())
+		looked <- found{opened, next, err}
+	}()
+	for one[int](t, db, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.missed()
+	if err := batch.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-looked; got.err != nil || got.opened != 0 || got.next == nil || got.next.Sub(s.now()) > together {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestOneServiceThatCantBeLookedAt(t *testing.T) {
+	s, db := open(t)
+	start := now().Add(-5 * time.Hour)
+	s.at(start)
+	s.mustSay(t, contract.Metric{Name: "m", About: "a thing", Rules: []contract.Rule{silent(3)}})
+	if _, err := db.Exec(t.Context(), `
+		INSERT INTO ops.metrics SELECT (jsonb_populate_record(m, '{"service": "later", "rules": [{"kind": "silent", "hours": "no number"}]}')).*
+		FROM ops.metrics AS m`); err != nil {
+		t.Fatal(err)
+	}
+	s.at(start.Add(4 * time.Hour))
+	opened, _, err := s.Silence(t.Context())
+	if err == nil || opened != 1 || one[int](t, db, `SELECT count(*) FROM ops.alerts`) != 1 {
+		t.Errorf("%d opened, %v", opened, err)
 	}
 }

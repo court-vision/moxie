@@ -75,6 +75,10 @@ def _wrong(rule: metrics.Rule) -> Optional[str]:
         return "a rule about the last ones looks at (`of`) as many as it counts, or more"
     if rule["kind"] == "over" and not math.isfinite(rule.get("limit", math.nan)):
         return "a rule's `limit` is a number"
+    if rule["kind"] == "silent" and "hours" not in rule:
+        return "a rule for silence says after how many `hours`"
+    if rule["kind"] != "in_a_row" and rule.get("across"):
+        return "a rule can go `across` a label only when it counts failures in a row"
     if len(rule.get("subjects", ())) > MOST_SUBJECTS:
         return f"a rule is for {MOST_SUBJECTS} subjects at most. One without any is for all the others"
     return None
@@ -177,7 +181,12 @@ class Run:
         self._metric = metric
         self._no = refused
         self._labels = labels
+        self._again()
+
+    def _again(self) -> None:
+        """Nothing is said of it yet, or of the next time that it is used."""
         self._more: dict[str, Any] = {}
+        self._later: dict[str, Any] = {}        # labels that were known later
         self._ended: Optional[tuple[metrics.Outcome, str]] = None
         self._left_out = False
         self._began = time.perf_counter()
@@ -194,7 +203,7 @@ class Run:
         """What else there is to say of it, once that is known. A `value` stands in for how long it took."""
         said = {"value": value, "detail": detail, "once": once}
         self._more.update({name: one for name, one in said.items() if one is not None})
-        self._labels.update(labels)
+        self._later.update(labels)
 
     def leave_out(self) -> None:
         """It wasn't one of these after all, such as when there was nothing to do."""
@@ -205,17 +214,19 @@ class Run:
         return self
 
     def __exit__(self, kind: Optional[type[BaseException]], error: Optional[BaseException], trace: Optional[TracebackType]) -> None:
-        if self._left_out:
-            return
         took = time.perf_counter() - self._began
         try:
+            if self._left_out:
+                return
             more: dict[str, Any] = {"value": None, "detail": None, "once": None}
             if self._metric.unit in PER_SECOND:
                 more["value"] = took * PER_SECOND[self._metric.unit]
             outcome, why = self._ended or self._by(kind)
-            self._metric._add(outcome, why, at=None, labels=dict(self._labels), **{**more, **self._more})
+            self._metric._add(outcome, why, at=None, labels={**self._labels, **self._later}, **{**more, **self._more})
         except Exception:
             log.exception("metric_not_recorded: %s", self._metric.name)
+        finally:
+            self._again()
 
     def _by(self, kind: Optional[type[BaseException]]) -> tuple[metrics.Outcome, Optional[str]]:
         """How it ended, by the exception that left it."""

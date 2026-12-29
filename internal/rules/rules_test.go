@@ -65,11 +65,15 @@ func TestWhatMakesItAnotherProblem(t *testing.T) {
 	}
 	for rule, want := range map[*contract.Rule]string{
 		&often: `backend espn.move often:10/50:"":warning "pickup"`, &much: `backend espn.move over:10/50>6000.5:"":warning "pickup"`,
-		&silent: `backend espn.move silent:26h:"":warning ""`, // it names no subject, so it is about all of them together
+		&silent: `backend espn.move silent:26h of all:"":warning ""`, // it names no subject, so it is about all of them together
 	} {
 		if got := Key("backend", "espn.move", *rule, "pickup"); got != want {
 			t.Errorf("%s, not %s", got, want)
 		}
+	}
+	whole := Key("backend", "espn.move", silent, "")
+	if silent.Subjects = []string{""}; Key("backend", "espn.move", silent, "") == whole {
+		t.Error("no subject and all of them are one problem")
 	}
 	silent.Subjects = []string{"pickup"}
 	if got := Key("backend", "espn.move", silent, "pickup"); got != `backend espn.move silent:26h:"":warning "pickup"` {

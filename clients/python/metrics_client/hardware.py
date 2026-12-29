@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import NamedTuple, Optional
 
 from metrics_client.metrics import metric
@@ -45,13 +46,20 @@ class Container:
         self.read = read
         self.now = now
         self._took: Optional[_Took] = None      # at the last look
+        self._looking = Lock()
 
     def look(self) -> Reading:
-        """What it takes now. The first look can't tell how busy the processor was, since that takes two."""
-        now = self.now()
-        if (about := self.read("/sys/fs/cgroup/cpu.stat")) is None:
-            return Reading(now, None, None)     # not Linux, or files kept another way: what there is may be about the machine it shares
-        return Reading(now, self._memory(), self._cpu(now, about))
+        """What it takes now. The first look can't tell how busy the processor was, since that takes two. While one looks, another
+        finds nothing: it would count from the wrong moment, and waiting for a `read` that hangs would hang it too."""
+        if not self._looking.acquire(blocking=False):
+            return Reading(self.now(), None, None)
+        try:
+            now = self.now()
+            if (about := self.read("/sys/fs/cgroup/cpu.stat")) is None:
+                return Reading(now, None, None)     # not Linux, or files kept another way: what there is may be about the machine it shares
+            return Reading(now, self._memory(), self._cpu(now, about))
+        finally:
+            self._looking.release()
 
     def _cpu(self, now: datetime, about: str) -> Optional[float]:
         if (usec := _line(about, "usage_usec")) is None:

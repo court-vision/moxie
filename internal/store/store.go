@@ -73,11 +73,16 @@ type Took struct {
 func (s *Store) Take(ctx context.Context, batch contract.Points) (Took, error) {
 	took, err := s.take(ctx, batch)
 	if err != nil {
-		s.mu.Lock()
-		s.deaf = s.now()
-		s.mu.Unlock()
+		s.missed()
 	}
 	return took, err
+}
+
+// missed notes that something came that we couldn't save.
+func (s *Store) missed() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deaf = s.now()
 }
 
 func (s *Store) take(ctx context.Context, batch contract.Points) (Took, error) {
@@ -94,7 +99,12 @@ func (s *Store) take(ctx context.Context, batch contract.Points) (Took, error) {
 	if err := s.makeDays(ctx, points); err != nil {
 		return Took{}, err
 	}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) (err error) {
+		defer func() {
+			if err != nil {
+				s.missed() // while the lock is still ours, so whoever looks for silence next knows
+			}
+		}()
 		// One batch of a service at a time, also while a deploy has two of us running: two that check a rule at
 		// once could both open the alert, or both miss it.
 		if err := lock(ctx, tx, batch.Service); err != nil {
@@ -275,6 +285,10 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 		}
 		touched[g] = append(touched[g], p)
 	}
+	open, err := opened(ctx, tx, service)
+	if err != nil {
+		return false, err
+	}
 	// By problem: a rule that goes across subjects is looked at once, however many of them were touched
 	problems := map[string]*problem{}
 	var keys []string
@@ -282,7 +296,8 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 		for _, rule := range rules.For(known[g.metric].rules, g.subject) {
 			key := rules.Key(service, g.metric, rule, g.subject)
 			for _, p := range touched[g] {
-				if !rules.Heeds(rule, p.Outcome) {
+				// What is open is looked at whatever came: what it is about may be too long ago by now
+				if !rules.Heeds(rule, p.Outcome) && !open[key] {
 					continue
 				}
 				if problems[key] == nil {
@@ -294,10 +309,6 @@ func (s *Store) check(ctx context.Context, tx pgx.Tx, service string, known map[
 				}
 			}
 		}
-	}
-	open, err := opened(ctx, tx, service)
-	if err != nil {
-		return false, err
 	}
 	changed := false
 	for _, key := range keys {
@@ -415,6 +426,10 @@ const lookBack = 7 * 24 * time.Hour
 // lately is how the last ones of a subject went. The index has them newest first, so this reads about as many as it counts.
 func (s *Store) lately(ctx context.Context, tx pgx.Tx, p *problem) (rules.Last, error) {
 	var l rules.Last
+	var limit *float64 // of the only kind that has one: without it the query counts failures
+	if p.rule.Kind == contract.Over {
+		limit = p.rule.Limit
+	}
 	from := s.now().Add(-lookBack)
 	err := tx.QueryRow(ctx, `
 		SELECT count(*), count(*) FILTER (WHERE against), coalesce(max(at), now()),
@@ -428,7 +443,7 @@ func (s *Store) lately(ctx context.Context, tx pgx.Tx, p *problem) (rules.Last, 
 			  AND (outcome = 'ok' OR ($5::float8 IS NULL AND outcome = 'failed'))
 			ORDER BY at DESC
 			LIMIT $4
-		) AS last`, p.service, p.metric, p.subject, p.rule.Of, p.rule.Limit, dayOf(from), from).
+		) AS last`, p.service, p.metric, p.subject, p.rule.Of, limit, dayOf(from), from).
 		Scan(&l.Of, &l.Against, &l.At, &l.Since, &l.Newest, &l.Why, &l.Value)
 	return l, err
 }
