@@ -23,17 +23,20 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable, Collection, MutableMapping
 from datetime import datetime, timezone
-from typing import Any, Optional
-
-from starlette.requests import Request
-from starlette.responses import Response
+from typing import TYPE_CHECKING, Any, Optional
 
 from metrics_client.client import token_is
-from metrics_client.metrics import in_a_row, metric
+from metrics_client.metrics import in_a_row, metric, often
 
-REQUESTS = metric("api.request", "A request that a service answered", subject="route", unit="ms", alert=in_a_row(
-    5, level="warning", title="A route keeps failing",
-    do="Look at the service's logs for that route, at the time of the last failure."))
+if TYPE_CHECKING:       # only `when_asked` needs Starlette
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+REQUESTS = metric("api.request", "A request that a service answered", subject="route", unit="ms", alert=[
+    in_a_row(5, level="warning", title="A route keeps failing",
+             do="Look at the service's logs for that route, at the time of the last failure."),
+    often(10, of=50, level="warning", title="A route often fails",
+          do="Its page has the failed ones, with what they answered and when. The service's logs say why.")])
 
 QUIET = frozenset({"/", "/health", "/ping", "/hardware"})
 LEFT = 499      # nginx's word for a caller who left before there was an answer
@@ -115,6 +118,8 @@ class Timed:
 def when_asked(look: Callable[[], None]) -> Callable[[Request], Awaitable[Response]]:
     """A route by which a clock has the service take a look. Who asks brings the token that `start` was given, as a bearer.
     `look` is `hardware.look`, or one of the service's own at something that can't measure itself."""
+    from starlette.responses import Response
+
     async def answer(request: Request) -> Response:
         kind, _, token = request.headers.get("authorization", "").partition(" ")
         if kind != "Bearer" or not token_is(token):

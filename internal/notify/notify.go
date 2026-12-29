@@ -15,6 +15,7 @@ import (
 
 	"github.com/court-vision/typestry/go/notifier"
 
+	"github.com/court-vision/moxie/internal/contract"
 	"github.com/court-vision/moxie/internal/store"
 )
 
@@ -97,11 +98,14 @@ func Opened(a store.Alert, page string) Message {
 		what += " (" + a.Subject + ")"
 	}
 	lines := []string{title(a) + ".", ""}
-	if a.Why != "" {
-		lines = append(lines, "The last one said: "+a.Why, "")
+	how := fmt.Sprintf("%s, since %s: %s.", what, When(a.OpenedAt), a.Why)
+	if inARow(a) {
+		how = fmt.Sprintf("%s failed %s since %s.", what, times(a.Failures), When(a.OpenedAt))
+		if a.Why != "" {
+			lines = append(lines, "The last one said: "+a.Why, "")
+		}
 	}
-	lines = append(lines, "What to do: "+a.Do, "",
-		fmt.Sprintf("%s failed %s since %s.", what, times(a.Failures), When(a.OpenedAt)))
+	lines = append(lines, "What to do: "+a.Do, "", how)
 	if page != "" {
 		lines = append(lines, page)
 	}
@@ -115,10 +119,21 @@ func Opened(a store.Alert, page string) Message {
 	}
 }
 
+// inARow says that an alert's reason is what the last failure said. For the other kinds of rule it is what the rule found.
+func inARow(a store.Alert) bool { return a.Kind == "" || a.Kind == contract.InARow }
+
 // Closed is what they hear when it went well again. It takes the first one's place on a phone.
 func Closed(a store.Alert, page string) Message {
-	after := a.ClosedAt.Sub(a.OpenedAt).Round(time.Minute)
-	text := fmt.Sprintf("It went well again after %s. It had failed %s.", spell(after), times(a.Failures))
+	after := spell(a.ClosedAt.Sub(a.OpenedAt).Round(time.Minute))
+	text := fmt.Sprintf("It went well again after %s. It had failed %s.", after, times(a.Failures))
+	switch a.Kind {
+	case contract.Often:
+		text = fmt.Sprintf("It fails less often again, after %s. It had failed %s.", after, times(a.Failures))
+	case contract.Over:
+		text = fmt.Sprintf("It is back under its limit after %s. It had been over it %s.", after, times(a.Failures))
+	case contract.Silent:
+		text = fmt.Sprintf("It ran again, after %s of nothing.", after)
+	}
 	body := text
 	if page != "" {
 		body += "\n\n" + page

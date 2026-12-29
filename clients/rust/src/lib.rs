@@ -13,12 +13,19 @@
 //! MOVES.refused("roster is full", on("pickup").label("team", 25));       // a normal no, which no rule counts
 //! MOVES.failed("ESPN gave no reason", on("pickup").label("team", 25));
 //!
+//! # fn send() -> Result<(), std::fmt::Error> { Ok(()) }
+//! let run = MOVES.begin(on("pickup").label("team", 25));                 // or this, which times it and sees how it ended
+//! run.end(&send());
+//!
 //! static PRICES: Check = Check::new("board.prices", "A board has enough prices", Level::Warning,
 //!     "The morning build stored a short board. See the Model page.").subject("board");
 //!
 //! # let rows = [0; 400];
 //! PRICES.is(rows.len() > 300, on("points").value(rows.len() as f64));
 //! ```
+//!
+//! A metric is a problem when so many fail in a row ([`InARow`]), when they fail too often ([`Often`]), when they take too long
+//! ([`Over`] a limit) or when nothing comes any more ([`Silent`]). It may have a rule of each kind.
 //!
 //! Declare one in a `static`, beside the code that it is about: a declaration that the proxy wouldn't take then doesn't
 //! compile. A label or a subject is an id or one of a small set, never a name, an address or what somebody wrote.
@@ -34,15 +41,19 @@ mod metric;
 mod queue;
 #[cfg(feature = "axum")]
 mod requests;
+mod rules;
+mod run;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 pub use container::hardware;
 pub use messages::{Level, Outcome, Point};
-pub use metric::{Check, InARow, Measured, Metric, More, more, on};
+pub use metric::{Check, Measured, Metric, More, more, on};
 #[cfg(feature = "axum")]
 pub use requests::{requests, serve_hardware};
+pub use rules::{InARow, Often, Over, Silent};
+pub use run::Run;
 
 /// Where a service sends what it measures, and what that is.
 pub struct Settings<'a> {

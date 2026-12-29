@@ -15,16 +15,26 @@ use http_body::{Frame, SizeHint};
 
 use crate::container::{CPU, MEMORY, hardware};
 use crate::messages::Level;
-use crate::metric::{InARow, Metric, on};
+use crate::metric::{Metric, on};
 use crate::queue::PROCESS;
+use crate::rules::{InARow, Often};
 
 /// The same metric in every service and language, so a page can put them side by side.
-static REQUESTS: Metric =
-    Metric::new("api.request", "A request that a service answered").subject("route").unit("ms").alerts(&[InARow::new(
+static REQUESTS: Metric = Metric::new("api.request", "A request that a service answered")
+    .subject("route")
+    .unit("ms")
+    .alerts(&[InARow::new(
         5,
         Level::Warning,
         "A route keeps failing",
         "Look at the service's logs for that route, at the time of the last failure.",
+    )])
+    .often(&[Often::new(
+        10,
+        50,
+        Level::Warning,
+        "A route often fails",
+        "Its page has the failed ones, with what they answered and when. The service's logs say why.",
     )]);
 
 /// The status of a request whose caller was gone before there was an answer, as nginx has it.

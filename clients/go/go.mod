@@ -8,6 +8,6 @@ module github.com/court-vision/moxie/clients/go
 go 1.25.0
 
 require (
-	github.com/court-vision/typestry/go v0.0.0-20261227203326-72bc4db5d463
+	github.com/court-vision/typestry/go v0.0.0-20261228200154-d534c9d20a70
 	github.com/google/uuid v1.6.0
 )

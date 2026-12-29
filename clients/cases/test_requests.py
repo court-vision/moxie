@@ -58,7 +58,9 @@ def test_what_it_says_of_itself(ask: Callable[..., int], proxy: Proxy):
     assert proxy.said[0]["metrics"][0] == {
         "name": "api.request", "about": "A request that a service answered", "subject": "route", "unit": "ms", "rules": [
             {"kind": "in_a_row", "count": 5, "level": "warning", "title": "A route keeps failing",
-             "do": "Look at the service's logs for that route, at the time of the last failure."}]}
+             "do": "Look at the service's logs for that route, at the time of the last failure."},
+            {"kind": "often", "count": 10, "of": 50, "level": "warning", "title": "A route often fails",
+             "do": "Its page has the failed ones, with what they answered and when. The service's logs say why."}]}
 
 
 def test_each_request_is_a_point(player: Player, proxy: Proxy, ask: Callable[..., int]):

@@ -26,6 +26,41 @@ def _spec(o: dict[str, Any]) -> dict[str, Any]:
 _made: dict[str, Any] = {}
 
 
+def _rule(alert: dict[str, Any]) -> Any:
+    return getattr(metrics_client, alert.get("kind", "in_a_row"))(**{name: said for name, said in alert.items() if name != "kind"})
+
+
+class Full(Exception): ...
+
+
+class Lost(Exception): ...
+
+
+def _timed(o: dict[str, Any]) -> None:
+    """Something that takes `wait` seconds and ends as `ends` says."""
+    more = _more(o)
+    said = {name: more.pop(name) for name in ("detail", "once") if name in more}
+    with _made[o["name"]].timed(refused=Full, **more) as run:
+        time.sleep(o.get("wait", 0))
+        if said or "value" in o or "later" in o:
+            run.say(value=o.get("value"), **said, **o.get("later", {}))
+        for what in ("refused", "failed"):
+            if what in o:
+                getattr(run, what)(o[what])
+        if o.get("left_out"):
+            run.leave_out()
+        match o.get("ends"):
+            case "a normal no":
+                raise Full("words that nobody may keep")
+            case "an error":
+                raise Lost("words that nobody may keep")
+            case "a crash":
+                raise IndexError("words that nobody may keep")
+            case "called off":
+                raise asyncio.CancelledError
+            case _: ...
+
+
 def _more(o: dict[str, Any]) -> dict[str, Any]:
     more: dict[str, Any] = {name: o[name] for name in ("detail", "once") if name in o}
     if "at" in o:
@@ -100,7 +135,7 @@ def play(o: dict[str, Any]) -> dict[str, Any]:
             return {"taken": metrics_client.flush(o["timeout"])}
         case "metric":
             _made[o["name"]] = metrics_client.metric(
-                o["name"], o["about"], alert=[metrics_client.in_a_row(**alert) for alert in o.get("alerts", [])], **_spec(o))
+                o["name"], o["about"], alert=[_rule(alert) for alert in o.get("alerts", [])], **_spec(o))
         case "check":
             _made[o["name"]] = metrics_client.check(o["name"], o["about"], level=o["level"], do=o["advice"], **_spec(o))
         case "ok":
@@ -108,6 +143,11 @@ def play(o: dict[str, Any]) -> dict[str, Any]:
                 _made[o["name"]].ok(value=o.get("value"), **_more(o))
         case "refused" | "failed":
             getattr(_made[o["name"]], o["do"])(o["why"], value=o.get("value"), **_more(o))
+        case "timed":
+            try:
+                _timed(o)
+            except BaseException as error:
+                return {"raised": type(error).__name__}
         case "is":
             return {"so": _made[o["name"]](o["so"], saw=o.get("value"), why=o.get("why"), **_more(o))}
         case "container":

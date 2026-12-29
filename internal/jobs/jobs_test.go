@@ -18,6 +18,8 @@ type table struct {
 	told    int
 	err     error
 	untold  error // noting them as told goes wrong
+	silent  int
+	next    *time.Time
 }
 
 func (f *table) Morning(context.Context) (store.Morning, error) { return f.morning, f.err }
@@ -26,6 +28,10 @@ func (f *table) ToldMorning(_ context.Context, m store.Morning) error {
 	return f.untold
 }
 func (f *table) DropOldDays(context.Context) (int, error) { return 3, f.err }
+func (f *table) Silence(context.Context) (int, *time.Time, error) {
+	return f.silent, f.next, f.err
+}
+func (f *table) SilenceDue(context.Context) (*time.Time, error) { return f.next, f.err }
 
 type inbox struct {
 	got []notify.Message
@@ -51,8 +57,8 @@ func TestWhenTheyAreDue(t *testing.T) {
 		"2027-03-13T20:00:00Z": {"2027-03-14T09:00:00Z", "2027-03-14T11:10:00Z"}, // the clocks go forward that night
 	} {
 		at, _ := time.Parse(time.RFC3339, now)
-		due := all(nil, nil, at).Timers()
-		if len(due) != 2 || due[0].Job != contract.CleanUp || due[1].Job != contract.Morning {
+		due, err := all(&table{}, nil, at).Timers(t.Context())
+		if err != nil || len(due) != 2 || due[0].Job != contract.CleanUp || due[1].Job != contract.Morning {
 			t.Fatalf("%+v", due)
 		}
 		for i := range want {
@@ -105,5 +111,39 @@ func TestTheCleanUp(t *testing.T) {
 	}
 	if _, err := all(&table{err: errors.New("locked")}, nil, now).Run(t.Context(), contract.CleanUp); err == nil {
 		t.Error("one that failed is done")
+	}
+}
+
+func TestSilence(t *testing.T) {
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	next := now.Add(3 * time.Hour)
+	due, err := all(&table{next: &next}, nil, now).Timers(t.Context())
+	if err != nil || len(due) != 3 || due[2] != (contract.Timer{Job: contract.Silence, DueAt: next}) {
+		t.Errorf("%+v %v", due, err)
+	}
+	if _, err := all(&table{err: errors.New("locked")}, nil, now).Timers(t.Context()); err == nil {
+		t.Error("the calendar hears that nothing can be silent, and we don't know")
+	}
+	for _, c := range []struct {
+		table table
+		want  contract.JobDone
+		told  int
+	}{
+		{table{next: &next}, contract.JobDone{Did: "nothing has gone silent", DueAt: next}, 0},
+		{table{next: &next, silent: 2}, contract.JobDone{Did: "2 gone silent", DueAt: next}, 1},
+		{table{}, contract.JobDone{Did: "nothing has gone silent", DueAt: now.Add(24 * time.Hour)}, 0}, // its rules are gone
+	} {
+		told := 0
+		j := all(&c.table, nil, now)
+		j.Changed = func() { told++ }
+		if done, err := j.Run(t.Context(), contract.Silence); err != nil || done != c.want || told != c.told {
+			t.Errorf("%+v %v, told %d times", done, err, told)
+		}
+	}
+	told := 0
+	j := all(&table{err: errors.New("locked"), silent: 1}, nil, now)
+	j.Changed = func() { told++ }
+	if _, err := j.Run(t.Context(), contract.Silence); err == nil || told != 1 {
+		t.Errorf("one that opened an alert and then failed: %v, told %d times", err, told)
 	}
 }

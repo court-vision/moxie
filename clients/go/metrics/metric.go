@@ -22,58 +22,40 @@ import (
 
 // Spec says what a metric is.
 type Spec struct {
-	Name    string   // lower-case words with dots between, such as job.run
-	About   string   // what one point of it is
-	Subject string   // what its subjects are: job, route, check
-	Unit    string   // what its value is in
-	Alerts  []InARow // when it is a problem
-}
+	Name    string // lower-case words with dots between, such as job.run
+	About   string // what one point of it is
+	Subject string // what its subjects are: job, route, check
+	Unit    string // what its value is in
 
-// InARow is an alert once so many have failed one after another.
-type InARow struct {
-	Count int
-	Level Level
-	Title string // what is wrong, in a few words
-	Do    string // what to do about it: an alert that can't say so is noise
-
-	// Across names a label: the failures then have to come from so many different ones of it, whatever their subject.
-	Across string
-	// Subjects are the ones the rule is for. A rule without any is for those that no other rule of the metric names.
-	Subjects []string
-}
-
-func (r InARow) rule() metrics.Rule {
-	rule := metrics.Rule{Kind: metrics.RuleKindInARow, Count: r.Count, Level: r.Level, Title: r.Title, Do: r.Do, Across: said(r.Across)}
-	if len(r.Subjects) > 0 {
-		rule.Subjects = slices.Sorted(slices.Values(r.Subjects))
-	}
-	return rule
+	// When it is a problem. Each kind by itself: a metric may have rules of several.
+	Alerts []InARow // so many failures one after another
+	Often  []Often  // too many among the last ones
+	Over   []Over   // too many over a limit, such as slow ones
+	Silent []Silent // nothing for too long
 }
 
 // Metric is one thing that a service measures. Make it with New.
-type Metric struct{ name string }
+type Metric struct{ name, unit string }
 
 // New declares a metric. It panics when the proxy wouldn't take it, as regexp.MustCompile does, so that shows as the service
 // starts: the proxy refuses a list with one such metric in it, and then no rule of the service is looked at.
 func New(s Spec) *Metric {
 	m := metrics.Metric{Name: s.Name, About: s.About, Subject: said(s.Subject), Unit: said(s.Unit)}
-	for _, alert := range s.Alerts {
-		m.Rules = append(m.Rules, alert.rule())
-	}
+	m.Rules = slices.Concat(rules(s.Alerts), rules(s.Often), rules(s.Over), rules(s.Silent))
 	if err := fits(m); err != nil {
 		panic("metrics: " + err.Error())
 	}
 	if err := queue.Process.Know(m); err != nil {
 		panic("metrics: " + err.Error())
 	}
-	return &Metric{name: s.Name}
+	return &Metric{name: s.Name, unit: s.Unit}
 }
 
 // What the contract has room for
 const (
 	longestName, longestAbout, longestSubject, longestUnit = 64, 300, 64, 16
 	longestAcross, longestTitle, longestDo                 = 64, 120, 500
-	mostSubjects, mostInARow                               = 200, 100
+	mostSubjects, mostCounted, mostLast, mostHours         = 200, 100, 500, 14 * 24
 )
 
 var named = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$`)
@@ -98,11 +80,28 @@ func fits(m metrics.Metric) error {
 		short("subject", or(m.Subject), longestSubject), short("unit", or(m.Unit), longestUnit)}
 	across, some := false, false
 	for _, rule := range m.Rules {
-		across, some = across || rule.Across != nil, some || len(rule.Subjects) > 0
+		if rule.Kind == metrics.RuleKindInARow {
+			across, some = across || rule.Across != nil, some || len(rule.Subjects) > 0
+		}
 		wrong = append(wrong, short("across", or(rule.Across), longestAcross), needed("title", rule.Title, longestTitle),
 			needed("do", rule.Do, longestDo))
-		if rule.Count < 1 || rule.Count > mostInARow {
-			wrong = append(wrong, fmt.Errorf("%s: a rule is for 1 to %d in a row", m.Name, mostInARow))
+		between := func(what string, n, most int) {
+			if n < 1 || n > most {
+				wrong = append(wrong, fmt.Errorf("%s: a rule's `%s` is 1 to %d", m.Name, what, most))
+			}
+		}
+		between("count", rule.Count, mostCounted)
+		if rule.Of != nil {
+			between("of", *rule.Of, mostLast)
+			if *rule.Of < rule.Count {
+				wrong = append(wrong, fmt.Errorf("%s: a rule about the last ones looks at (`of`) as many as it counts, or more", m.Name))
+			}
+		}
+		if rule.Limit != nil && (math.IsNaN(*rule.Limit) || math.IsInf(*rule.Limit, 0)) {
+			wrong = append(wrong, fmt.Errorf("%s: a rule's `limit` is a number", m.Name))
+		}
+		if rule.Hours != nil {
+			between("hours", *rule.Hours, mostHours)
 		}
 		if rule.Level != Warning && rule.Level != Critical {
 			wrong = append(wrong, fmt.Errorf("%s: a rule's level is Warning or Critical", m.Name))
@@ -120,10 +119,10 @@ func fits(m metrics.Metric) error {
 // OK: it went as it should.
 func (m *Metric) OK(more ...More) { m.add(metrics.OutcomeOk, "", more) }
 
-// Refused is a normal no. It is counted, and no rule looks at it.
+// Refused is a normal no. It is counted, and no rule takes it for a failure.
 func (m *Metric) Refused(why string, more ...More) { m.add(metrics.OutcomeRefused, why, more) }
 
-// Failed: it went wrong. This is sent at once, and only this can open an alert.
+// Failed: it went wrong. This is sent at once.
 func (m *Metric) Failed(why string, more ...More) { m.add(metrics.OutcomeFailed, why, more) }
 
 func (m *Metric) add(outcome metrics.Outcome, why string, more []More) {

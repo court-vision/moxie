@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/court-vision/moxie/internal/contract"
 	"github.com/court-vision/moxie/internal/store"
 )
 
@@ -20,9 +21,11 @@ func quality(id int64, check, why string, open time.Duration) store.Alert {
 
 func TestTheMorningsEmail(t *testing.T) {
 	critical := alert(1)
+	often := quality(6, "POST /v1/internal/lineups/generate", "12 of the last 50 failed", 0)
+	often.Kind, often.Title, often.Do, often.Failures = contract.Often, "A route often fails", "Open the Latency page.", 12
 	m, any := Morning(store.Morning{
 		New: []store.Alert{quality(3, "rows_agree", "a row is missing", 0), quality(4, "ran_within_24h", "it hasn't run", 0),
-			quality(5, "no_orphans", "", 40*time.Minute)},
+			quality(5, "no_orphans", "", 40*time.Minute), often},
 		Back:     []store.Alert{quality(9, "flickers", "", time.Minute)},
 		Critical: []store.Alert{critical},
 	}, "https://example.com/metrics")
@@ -39,6 +42,10 @@ A data check failed
   - rows_agree: a row is missing (failed once, since Dec 25 7:00 AM ET)
   - ran_within_24h: it hasn't run (failed once, since Dec 25 7:00 AM ET)
   What to do: Open the Quality page.
+
+A route often fails
+  - POST /v1/internal/lineups/generate: 12 of the last 50 failed (since Dec 25 7:00 AM ET)
+  What to do: Open the Latency page.
 
 
 CAME AND WENT
@@ -59,7 +66,7 @@ https://example.com/metrics`
 	if !any || m.Body != want {
 		t.Errorf("%v\n%s", any, m.Body)
 	}
-	if m.By != "email" || m.Title != "4 things to look at" {
+	if m.By != "email" || m.Title != "5 things to look at" {
 		t.Errorf("%s: %s, by %s", m.Key, m.Title, m.By)
 	}
 	if m, _ := Morning(store.Morning{New: []store.Alert{quality(3, "rows_agree", "", 0)}}, ""); m.Title != "A data check failed: rows_agree" {

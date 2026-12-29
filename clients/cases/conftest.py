@@ -7,7 +7,9 @@ import pytest
 from clients import Player, Proxy, built
 
 EVERY = ("python", "go", "rust")
-NOT_YET: dict[str, set[str]] = {}        # what a client can't do so far, by the `needs` mark of the cases about it
+NOT_YET: dict[str, set[str]] = {        # what a client can't do so far, by the `needs` mark of the cases about it
+    "rust": {"called off"},             # a future that is dropped can't be told from an early return
+}
 
 
 def pytest_configure(config: pytest.Config) -> None:

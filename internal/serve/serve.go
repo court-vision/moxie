@@ -45,7 +45,7 @@ type Store interface {
 
 // Jobs is the work that comes round by the calendar.
 type Jobs interface {
-	Timers() []contract.Timer
+	Timers(ctx context.Context) ([]contract.Timer, error)
 	Run(ctx context.Context, job contract.Job) (contract.JobDone, error)
 }
 
@@ -153,8 +153,15 @@ func (s *Server) know(ctx context.Context, in *sayIn) (*sayOut, error) {
 	return &sayOut{contract.MetricsKnown{Pace: pace(shares)}}, nil
 }
 
-func (s *Server) timers(context.Context, *struct{}) (*dueOut, error) {
-	return &dueOut{contract.Timers{Timers: s.Jobs.Timers()}}, nil
+func (s *Server) timers(ctx context.Context, _ *struct{}) (*dueOut, error) {
+	ctx, cancel := context.WithTimeout(ctx, saveTime)
+	defer cancel()
+	timers, err := s.Jobs.Timers(ctx)
+	if err != nil {
+		s.Log.Error().Err(err).Msg("timers_not_read")
+		return nil, huma.Error503ServiceUnavailable("not known now, ask again")
+	}
+	return &dueOut{contract.Timers{Timers: timers}}, nil
 }
 
 func (s *Server) job(ctx context.Context, in *jobIn) (*jobOut, error) {

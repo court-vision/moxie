@@ -1,12 +1,14 @@
 """What a service writes in its code, and the points that come of it."""
 
+import asyncio
+import time
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
 import pytest
 
-from metrics_client import check, in_a_row, metric, recording
+from metrics_client import check, in_a_row, metric, often, over, recording, silent
 
 MOVES = metric("test.move", "A move we sent", subject="source", unit="ms", alert=in_a_row(
     3, across="team", level="critical", title="Moves fail", do="Look at one."))
@@ -115,3 +117,94 @@ def test_a_rule_for_some_subjects():
     metric("rules.no_clash", "x", alert={**in_a_row(3, across="team", level="critical", title="t", do="d"), "subjects": []})
     with pytest.raises(ValueError, match="200 subjects at most"):
         metric("rules.many", "x", alert={**rule, "subjects": [str(i) for i in range(201)]})
+
+
+def test_a_rule_that_the_proxy_wouldnt_take():
+    more: Any = {"level": "warning", "title": "t", "do": "d"}
+    endless: Any = {"kind": "silent", "count": 1, **more}
+    across: Any = {**often(3, of=9, **more), "across": "team"}
+    for wrong in (often(3, of=2, **more), over(1, count=3, of=2, **more), over(float("nan"), count=1, of=2, **more), silent(400, **more),
+                  endless, across):
+        with pytest.raises(ValueError, match="rules.wrong: a rule"):
+            metric("rules.wrong", "x", alert=wrong)
+    # Only rules for so many in a row can't have one across a label beside one for some subjects
+    metric("rules.fine", "x", alert=[in_a_row(3, across="team", **more), often(3, of=9, subjects=["a"], **more), silent(26, **more)])
+
+
+def test_what_is_timed_goes_on_as_if_it_werent():
+    class Full(Exception): ...
+
+    def send(error: BaseException | None) -> int:
+        with MOVES.timed(source="pickup", refused=(Full, LookupError)):
+            if error:
+                raise error
+            return 7
+
+    with recording() as points:
+        assert send(None) == 7
+        for error in (Full("a name"), KeyError("a name"), ValueError("a name"), KeyboardInterrupt()):
+            with pytest.raises(type(error)):
+                send(error)
+    assert [(p["outcome"], p.get("why")) for p in points] == [
+        ("ok", None), ("refused", "Full"), ("refused", "KeyError"), ("failed", "ValueError"), ("refused", "called off")]
+
+
+def test_a_timed_task_that_is_given_up():
+    async def inside() -> None:
+        async with asyncio.timeout(0.01):
+            with MOVES.timed(source="given up outside"):
+                await asyncio.sleep(1)
+
+    async def around() -> None:
+        with MOVES.timed(source="given up inside"):
+            async with asyncio.timeout(0.01):
+                await asyncio.sleep(1)
+
+    with recording() as points:
+        for one in (inside, around):
+            with pytest.raises(TimeoutError):
+                asyncio.run(one())
+    assert [(p.get("subject"), p["outcome"], p.get("why")) for p in points] == [
+        ("given up outside", "refused", "called off"), ("given up inside", "failed", "TimeoutError")]
+
+
+def test_one_run_that_is_used_twice():
+    with recording() as points:
+        run = MOVES.timed(source="pickup", team=25)
+        with run:
+            time.sleep(0.02)
+        with run:
+            pass
+    assert [(p.get("subject"), p.get("labels")) for p in points] == [("pickup", {"team": "25"})] * 2
+    first, second = (p.get("value", 0) for p in points)
+    assert second < 20 <= first
+
+
+def test_what_is_said_of_a_run_is_for_one_use():
+    with recording() as points:
+        run = MOVES.timed(team=25)
+        run.say(lane="early")
+        with run:
+            run.say(value=7, detail="more")
+            run.failed("no answer")
+        with run:
+            run.leave_out()
+        with run:
+            pass
+    first, second = points
+    assert (first["outcome"], first.get("value"), first.get("labels")) == ("failed", 7, {"team": "25", "lane": "early"})
+    assert (second["outcome"], second.get("labels"), "detail" in second) == ("ok", {"team": "25"}, False)
+    assert second.get("value", 7) < 5
+
+
+def test_timing_never_raises():
+    odd: Any = "not a type"
+    with recording() as points:
+        with MOVES.timed(source=Broken(), refused=odd) as run:
+            run.say(value=odd, detail=Broken(), team=Broken())
+        with pytest.raises(ValueError), MOVES.timed(refused=odd):
+            raise ValueError
+        with MOVES.timed(source="pickup") as run:
+            run.say(team=25)
+            run.say(lane="late")
+    assert [(p.get("subject"), p.get("labels")) for p in points] == [("pickup", {"team": "25", "lane": "late"})]

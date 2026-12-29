@@ -17,6 +17,9 @@ MOVES.ok(source="pickup", team=25)
 MOVES.refused("roster is full", source="pickup", team=25)      # a normal no, which no rule counts
 MOVES.failed("ESPN gave no reason", source="pickup", team=25)
 
+with MOVES.timed(source="pickup", team=25, refused=RosterFull):    # or this: it times the move and sees how it ended
+    espn.send(move)
+
 PRICES = check("board.prices", "A board has enough prices", subject="board", level="warning",
                do="The morning build stored a short board. See the Model page.")
 
@@ -32,9 +35,9 @@ needs a table of its own.
 | `cmd/moxie` | The service. `moxie contract` writes what others may send it |
 | `internal/contract` | Those messages, and the only place they are written |
 | `internal/store` | The four tables: points, daily totals, alerts, and what each service measures |
-| `internal/rules` | Whether a metric is a problem, from its latest points |
+| `internal/rules` | Whether a metric is a problem, from its latest points. The clients decide nothing |
 | `internal/notify` | Telling people, through the notification service |
-| `internal/jobs` | What comes round by the calendar: the morning's email, and the clean-up |
+| `internal/jobs` | What comes round by the calendar: the morning's email, the clean-up, and the look for what has gone silent |
 | `internal/serve` | The calls, and the notice when nothing can be saved |
 | `clients/python`, `clients/go`, `clients/rust` | The client, in each language |
 | `clients/cases` | What every client does: one list of cases for all of them |
@@ -57,8 +60,9 @@ Two are for the calendar. Nothing here waits for a time of day, so something tha
 
 - `POST /v1/timers`: when is each job due?
 - `POST /v1/jobs/{job}`: it is time. The answer says what came of it, and when it comes round again. `metrics-morning` sends the
-  morning's email at 7:10 AM in New York, and `metrics-clean-up` lets go of old points at 5 AM. A job that runs twice does no
-  harm.
+  morning's email at 7:10 AM in New York, and `metrics-clean-up` lets go of old points at 5 AM. `metrics-silence` has no hour of
+  its own: it is due when the first thing that may not be silent can have been so for too long, and it isn't among the timers
+  while nothing has a rule for that. A job that runs twice does no harm.
 
 A 503 means hold on to it and send it again. A 4xx means that the same thing would only be refused again, but for a 401:
 that may be a token that is being changed.
@@ -70,9 +74,11 @@ The types come from [typestry](https://github.com/court-vision/typestry), as its
 
 ## Alerts
 
-- A rule is looked at right after a point is saved, in the same transaction. Nothing wakes up to look.
-- Only a failure can open an alert, and there is one open alert for each problem, in the database, so a deploy tells nothing
-  twice. More failures add to its count. The next thing that goes well closes it.
+- A rule is looked at right after a point is saved, in the same transaction. Nothing wakes up to look, but for silence.
+- Only a push makes a point. What a rule finds is an alert and nothing else: a silence is never a point or a metric that this
+  service made up, and gofer's calendar says when to look for one.
+- There is one open alert for each problem, in the database, so a deploy tells nothing twice. More of the same adds to its
+  count.
 - A critical one is sent at once, and so is the word that it recovered. If the notification service doesn't answer, this
   tries again, up to a minute apart, and the next build takes over what this one didn't get to.
   One that was over before it could be told is told as over, for a day.
@@ -81,14 +87,36 @@ The types come from [typestry](https://github.com/court-vision/typestry), as its
   that came back within a day of closing sends none by itself. Once told, a warning is on the page until it closes.
 - When nothing can be saved for 45 seconds, the owners hear that too. It is the one alert that is kept in memory.
 
-There is one kind of rule so far, so many failures in a row, for one subject or across different values of a label. It may go
-across the subjects themselves, by the word that the metric has for them: three different questions that got no answer say more
-than one that got none three times. A rule may name the subjects it is for, and one that names none is for the rest: a job that
-runs every five seconds takes more failures than one that runs at night. Another kind of rule comes with the first metric that
-needs it.
+There are four kinds of rule, and a metric may have several of each:
 
-A rule counts the points that are kept, so it looks back 30 days at most. For something that comes round once a week, ask for
-no more than four in a row.
+| Rule | It is a problem when | It is over when |
+| --- | --- | --- |
+| `in_a_row` | so many failed one after another | one goes well |
+| `often` | so many of the last ones failed, whatever went well in between | there are half as many |
+| `over` | so many of the last ones that went well had a value over a limit: it works, and it is slow | there are half as many |
+| `silent` | nothing came for so many hours, not even a failure: it no longer runs | something comes |
+
+- `in_a_row` may go across different values of a label, or across the subjects themselves, by the word that the metric has for
+  them: three different questions that got no answer say more than one that got none three times.
+- A rule may name the subjects it is for, and one that names none is for the ones that no other rule of its kind names: a job
+  that runs every five seconds takes more failures than one that runs at night. A `silent` rule that names none is about all of
+  them together.
+- `often` and `over` look a week back at most, and count from the first points on: 10 of the last 50 is a problem at the tenth
+  failure, also when there are only 12 points. A refusal isn't among the last ones.
+- Halving is what keeps an alert from coming and going with every point.
+- `silent` counts from the last point, or from when the rule was declared. It is for what runs all year: once a day needs more than
+  24 hours, and a game night's work rests over the All-Star break. A new rule is first looked at within a day, when the
+  calendar next asks for the timers. For two minutes after a start, and after a save that failed, nothing is called silent:
+  what the senders held may still be on its way.
+
+A new kind of rule goes live here before a service declares one: a server that doesn't know a kind refuses that service's whole
+list, and the service then has no alerts.
+
+A rule counts the points that are kept. For something that comes round once a week, ask for no more than four in a row.
+
+**Which one for what matters most?** Start with `in_a_row`, critical, for what can't go wrong three times. Add `often` where one in
+five would go unnoticed, since a success in between starts a row over. Add `over` where slow is as bad as broken. Take the
+numbers from a week of its points: a limit that an ordinary evening reaches is noise.
 
 ## The tables
 
@@ -109,6 +137,17 @@ setting.
 itself, so a change to what a client does is a case first. Each client has a small program that does what a case tells it to,
 its `player`.
 
+**A run** is something that the client times by itself, and whose end it sees: `timed` in Python, `Begin` in Go and `begin` in
+Rust. Put it around the one call that matters, and it says one point, once:
+
+- How long it took is the value, if the metric's unit is ms or s. What the code gives as a value goes first.
+- It went well unless an error leaves it (or a panic, which goes on as if nothing were there). The reason is the error's type and
+  never its words, which may be a person's or a provider's.
+- What the code says goes first: `refused` for a normal no, `failed` for an answer that came and is no good. Python also takes
+  the types of error that are a normal no. `leave_out` is for when there was nothing to do after all.
+- What was cancelled is refused, as "called off". So a time limit goes inside a run, where giving up is a failure. Rust can't tell
+  a future that is dropped from an early return, so there it has failed.
+
 ### Python
 
 ```
@@ -120,6 +159,10 @@ import metrics_client
 
 metrics_client.start("backend", url=settings.metrics_url, token=settings.metrics_token)     # once it runs, in each process
 metrics_client.stop()                                                                       # before it ends
+
+with MOVES.timed(source="pickup", team=25, refused=RosterFull) as run:       # what is raised goes on
+    answer = send(move)
+    run.say(kind=answer.kind)
 
 if not metrics_client.flush(5):                         # where somebody is about to read it back: waits until it is sent
     ...                                                 # it isn't, after 5 seconds. It is still tried, unless it was refused
@@ -146,6 +189,13 @@ metrics.Start(metrics.Settings{Service: "live-wire", URL: cfg.MetricsURL, Token:
 defer metrics.Stop(5 * time.Second)
 
 pushes.OK(metrics.On("sheet"), metrics.Took(age))
+
+func (w *Wire) Push(ctx context.Context) (err error) {
+	run := pushes.Begin(metrics.On("sheet"))
+	defer run.End(&err)
+	...
+}
+
 points, stop := metrics.Recording()                     // in a test
 ```
 
@@ -168,6 +218,11 @@ metrics_client::start(Settings { service: "features", url, token, measures: &[&B
 metrics_client::stop(Duration::from_secs(5));
 
 BUILDS.ok(on("rerun").took(began.elapsed()));
+
+let run = BUILDS.begin(on("rerun"));
+let built = build();
+run.end(&built);                                        // one that is dropped before that has failed
+
 let heard = metrics_client::recording();                // in a test
 ```
 
@@ -187,6 +242,7 @@ the outermost.
 
 - Its subject is the method and the route's pattern (`GET /v1/players/{player_id}`), its value the time in ms until the last byte
   of the answer, and its label `status`. `at` is when the request came in.
+- It has two rules, both warnings: a route that failed five times in a row, and one that failed 10 of its last 50 times.
 - Under 400 is `ok`, 400 to 499 is `refused`, and 500 and over is `failed`, as is something that breaks before or halfway through
   the answer. A caller who left before there was an answer is a 499. One break goes unseen in Python: a `BaseHTTPMiddleware`
   inside `Timed` ends an answer that broke halfway as if it were whole, so that one keeps the status it began with.

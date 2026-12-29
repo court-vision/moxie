@@ -10,12 +10,18 @@
 //	moves.Refused("roster is full", metrics.On("pickup"), metrics.Label("team", 25))        // a normal no, which no rule counts
 //	moves.Failed("ESPN gave no reason", metrics.On("pickup"), metrics.Label("team", 25))
 //
+//	run := moves.Begin(metrics.On("pickup"), metrics.Label("team", 25))        // or this, which times it and sees how it ended
+//	defer run.End(&err)
+//
 //	var prices = metrics.NewCheck(metrics.CheckSpec{
 //		Name: "board.prices", About: "A board has enough prices", Subject: "board", Level: metrics.Warning,
 //		Do: "The morning build stored a short board. See the Model page.",
 //	})
 //
 //	prices.Is(len(rows) > 300, metrics.On("points"), metrics.Value(float64(len(rows))))
+//
+// A metric is a problem when so many fail in a row (Alerts), when they fail too often (Often), when they take too long (Over a
+// limit) or when nothing comes any more (Silent). It may have a rule of each kind.
 //
 // Declare one in a package's variables, beside the code that it is about. A label or a subject is an id or one of a small set,
 // never a name, an address or what somebody wrote.

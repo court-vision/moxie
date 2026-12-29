@@ -16,7 +16,8 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::messages::{self, Level, Metric, MetricsKnown, Outcome, Pace, Point, PointsTaken};
-use crate::metric::{self, InARow, Measured, more};
+use crate::metric::{self, Measured, more};
+use crate::rules::InARow;
 
 /// How to send until the proxy says.
 pub const FIRST_PACE: Pace = Pace { full: 500, gather_ms: 5000, hold: 5000, shares: None };

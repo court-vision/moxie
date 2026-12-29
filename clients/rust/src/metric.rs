@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat};
 use serde::Serialize;
@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 use crate::messages::{self, Level, Outcome, Point};
 use crate::queue::PROCESS;
+use crate::rules::{InARow, Often, Over, Silent};
+use crate::run::Run;
 
 /// What a service can say that it measures: a [`Metric`] or a [`Check`].
 pub trait Measured: Sync {
@@ -32,8 +34,11 @@ pub struct Metric {
     name: &'static str,
     about: &'static str,
     subject: Option<&'static str>,
-    unit: Option<&'static str>,
+    pub(crate) unit: Option<&'static str>,
     alerts: &'static [InARow],
+    often: &'static [Often],
+    over: &'static [Over],
+    silent: &'static [Silent],
 }
 
 impl Metric {
@@ -42,7 +47,7 @@ impl Metric {
         assert!(is_name(name), "a metric's name is lower-case words with dots between, such as job.run");
         assert!(name.len() <= 64, "a metric's name is 64 characters at most");
         assert!(!about.is_empty() && characters(about) <= 300, "what a metric is about is 1 to 300 characters");
-        Metric { name, about, subject: None, unit: None, alerts: &[] }
+        Metric { name, about, subject: None, unit: None, alerts: &[], often: &[], over: &[], silent: &[] }
     }
 
     /// What its subjects are: job, route, check.
@@ -59,12 +64,12 @@ impl Metric {
         self
     }
 
-    /// When it is a problem.
+    /// When it is a problem: so many failures one after another.
     pub const fn alerts(mut self, alerts: &'static [InARow]) -> Metric {
         let (mut across, mut some, mut i) = (false, false, 0);
         while i < alerts.len() {
             across = across || alerts[i].across.is_some();
-            some = some || !alerts[i].subjects.is_empty();
+            some = some || alerts[i].names_some();
             i += 1;
         }
         assert!(!(across && some), "a rule across a label and a rule for some subjects can't be on one metric");
@@ -72,17 +77,40 @@ impl Metric {
         self
     }
 
+    /// When it fails too often, whatever goes well in between.
+    pub const fn often(mut self, rules: &'static [Often]) -> Metric {
+        self.often = rules;
+        self
+    }
+
+    /// When its value is too often over a limit, such as a time.
+    pub const fn over(mut self, rules: &'static [Over]) -> Metric {
+        self.over = rules;
+        self
+    }
+
+    /// When nothing comes any more.
+    pub const fn silent(mut self, rules: &'static [Silent]) -> Metric {
+        self.silent = rules;
+        self
+    }
+
+    /// Times what comes until the [`Run`] ends.
+    pub fn begin(&self, more: More) -> Run<'_> {
+        Run { metric: self, began: Instant::now(), more: Some(more), said: None }
+    }
+
     /// It went as it should.
     pub fn ok(&self, more: More) {
         add(self, Outcome::Ok, None, more);
     }
 
-    /// A normal no. It is counted, and no rule looks at it.
+    /// A normal no. It is counted, and no rule takes it for a failure.
     pub fn refused(&self, why: impl Into<String>, more: More) {
         add(self, Outcome::Refused, Some(why.into()), more);
     }
 
-    /// It went wrong. This is sent at once, and only this can open an alert.
+    /// It went wrong. This is sent at once.
     pub fn failed(&self, why: impl Into<String>, more: More) {
         add(self, Outcome::Failed, Some(why.into()), more);
     }
@@ -94,62 +122,18 @@ impl Measured for Metric {
     }
 
     fn says(&self) -> messages::Metric {
-        let rules: Vec<_> = self.alerts.iter().map(InARow::rule).collect();
+        let rows = self.alerts.iter().map(InARow::rule);
+        let rules: Vec<_> = rows
+            .chain(self.often.iter().map(Often::rule))
+            .chain(self.over.iter().map(Over::rule))
+            .chain(self.silent.iter().map(Silent::rule))
+            .collect();
         messages::Metric {
             about: self.about.to_string(),
             name: self.name.to_string(),
             rules: (!rules.is_empty()).then_some(rules),
             subject: self.subject.map(str::to_string),
             unit: self.unit.map(str::to_string),
-        }
-    }
-}
-
-/// An alert once so many have failed one after another.
-#[derive(Clone, Copy)]
-pub struct InARow {
-    count: u32,
-    level: Level,
-    title: &'static str,
-    what_to_do: &'static str,
-    across: Option<&'static str>,
-    subjects: &'static [&'static str],
-}
-
-impl InARow {
-    /// How many, how loud, what is wrong in a few words, and what to do about it: an alert that can't say so is noise.
-    pub const fn new(count: u32, level: Level, title: &'static str, what_to_do: &'static str) -> InARow {
-        assert!(count >= 1 && count <= 100, "a rule is for 1 to 100 in a row");
-        assert!(!title.is_empty() && characters(title) <= 120, "a rule's title is 1 to 120 characters");
-        assert!(!what_to_do.is_empty() && characters(what_to_do) <= 500, "what to do about it is 1 to 500 characters");
-        InARow { count, level, title, what_to_do, across: None, subjects: &[] }
-    }
-
-    /// The failures have to come from so many different ones of this label, whatever their subject.
-    pub const fn across(mut self, label: &'static str) -> InARow {
-        assert!(characters(label) <= 64, "a label's name is 64 characters at most");
-        self.across = if label.is_empty() { None } else { Some(label) };
-        self
-    }
-
-    /// The subjects the rule is for. A rule without any is for those that no other rule of the metric names.
-    pub const fn only_for(mut self, subjects: &'static [&'static str]) -> InARow {
-        assert!(subjects.len() <= 200, "a rule is for 200 subjects at most. One without any is for all the others");
-        self.subjects = subjects;
-        self
-    }
-
-    fn rule(&self) -> messages::Rule {
-        let mut subjects: Vec<_> = self.subjects.iter().map(|one| one.to_string()).collect();
-        subjects.sort();
-        messages::Rule {
-            across: self.across.map(str::to_string),
-            count: self.count.into(),
-            r#do: self.what_to_do.to_string(),
-            kind: messages::RuleKind::InARow,
-            level: self.level,
-            subjects: (!subjects.is_empty()).then_some(subjects),
-            title: self.title.to_string(),
         }
     }
 }
@@ -182,14 +166,14 @@ impl Check {
 
     /// What is wrong, in a few words. Left out, it is made of what should be so.
     pub const fn title(mut self, title: &'static str) -> Check {
-        self.alert = InARow::new(self.alert.count, self.alert.level, title, self.alert.what_to_do);
+        self.alert = InARow::new(self.alert.count, self.alert.says.level, title, self.alert.says.what_to_do);
         self.titled = true;
         self
     }
 
     /// How many failures in a row are an alert. Left out, it is the first.
     pub const fn in_a_row(mut self, count: u32) -> Check {
-        self.alert = InARow::new(count, self.alert.level, self.alert.title, self.alert.what_to_do);
+        self.alert = InARow::new(count, self.alert.says.level, self.alert.says.title, self.alert.says.what_to_do);
         self
     }
 
@@ -263,6 +247,20 @@ impl More {
     pub fn label(mut self, name: impl Into<String>, value: impl Display) -> More {
         self.labels.insert(name.into(), value.to_string());
         self
+    }
+
+    /// This, and what the other says: where both say something, the other one.
+    pub(crate) fn and(mut self, other: More) -> More {
+        self.labels.extend(other.labels);
+        More {
+            subject: other.subject.or(self.subject),
+            value: other.value.or(self.value),
+            labels: self.labels,
+            detail: other.detail.or(self.detail),
+            at: other.at.or(self.at),
+            once: other.once.or(self.once),
+            why: other.why.or(self.why),
+        }
     }
 
     /// Anything that helps to look into it. Nothing reads it, and it holds ids, never names.
@@ -360,7 +358,7 @@ fn cut(text: &str, most: usize) -> String {
     text.chars().take(most - 1).chain(['…']).collect()
 }
 
-const fn characters(text: &str) -> usize {
+pub(crate) const fn characters(text: &str) -> usize {
     let (bytes, mut i, mut count) = (text.as_bytes(), 0, 0);
     while i < bytes.len() {
         if bytes[i] & 0xC0 != 0x80 {
