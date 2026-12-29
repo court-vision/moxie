@@ -1,9 +1,7 @@
 """How much memory and processor a service's container takes, `service.memory` and `service.cpu`: a client reads that itself, from
-the files that Linux keeps. Here those of a container that is made up, at a time that is too."""
+the files that Linux keeps, each time it is asked to. Here those of a container that is made up, at a time that is too."""
 
 import http.client
-import uuid
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -50,19 +48,18 @@ def said(proxy: Proxy) -> dict[str, dict[str, Any]]:
 MEMORY, CPU = "service.memory", "service.cpu"
 
 
-def test_once_in_five_minutes(player: Player, proxy: Proxy, container: Container):
+def test_each_look_is_a_reading(player: Player, proxy: Proxy, container: Container):
+    """However far apart they are: that is up to whoever asks."""
     player.start(proxy.url)
     container.at(NOON, cpu_ms=60_000)
     player("hardware")                      # how busy it is takes two looks
-    container.at("2026-12-28T12:04:59Z", cpu_ms=99_000)
-    player("hardware")
     container.at("2026-12-28T12:05:10Z", cpu_ms=90_000, memory="500000000\n")
     player("hardware")
+    container.at("2026-12-28T12:05:20Z", cpu_ms=110_000)
     player("hardware")
-    container.at("2026-12-28T12:25:10Z", cpu_ms=2_490_000)      # nobody asked for a while
-    player("hardware")
+    player("hardware")                      # no time has passed
     assert seen(player, proxy) == [(MEMORY, 436.207616), (MEMORY, 500), (CPU, pytest.approx(10)), (MEMORY, 436.207616),
-                                   (CPU, pytest.approx(200))]
+                                   (CPU, pytest.approx(200)), (MEMORY, 436.207616)]
     first = proxy.points[0]
     assert first["outcome"] == "ok" and first["at"].startswith("2026-12-28T12:00:10") and "labels" not in first and "subject" not in first
     until(lambda: {MEMORY, CPU} <= said(proxy).keys(), "what they are")
@@ -91,15 +88,6 @@ def test_nothing_that_can_be_told(player: Player, proxy: Proxy, container: Conta
     assert not {MEMORY, CPU} & said(proxy).keys()
 
 
-def test_two_looks_seconds_apart(player: Player, proxy: Proxy, container: Container):
-    """They are in different five minutes, and tell little of how busy it is: the next look goes by the first."""
-    player.start(proxy.url)
-    for time, cpu_ms in (("12:04:58", 60_000), ("12:05:00", 63_000), ("12:10:58", 78_000)):
-        container.at(f"2026-12-28T{time}Z", cpu_ms=cpu_ms)
-        player("hardware")
-    assert seen(player, proxy) == [(MEMORY, 436.207616)] * 3 + [(CPU, pytest.approx(5))]
-
-
 def test_it_started_again(player: Player, proxy: Proxy, container: Container):
     player.start(proxy.url)
     for time, cpu_ms in (("12:00", 60_000), ("12:05", 100), ("12:10", 3_100)):
@@ -108,39 +96,28 @@ def test_it_started_again(player: Player, proxy: Proxy, container: Container):
     assert seen(player, proxy) == [(CPU, pytest.approx(1))]
 
 
-def test_a_look_before_the_start_is_none(player: Player, proxy: Proxy, container: Container):
-    container.at(NOON)
-    player("hardware")
-    player.start(proxy.url)
-    player("hardware")
-    assert seen(player, proxy) == [(MEMORY, 436.207616)]
-
-
-def test_a_container_counts_once(players: Callable[[], Player], proxy: Proxy, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """However many processes there are in it, each with a client."""
-    ids: list[Any] = []
-    for replica in ("a", "a", "b"):
-        monkeypatch.setenv("RAILWAY_REPLICA_ID", replica)
-        player = players()
-        player.start(proxy.url)
-        Container(player, tmp_path).at(NOON)
-        player("hardware")
-        assert player("flush", timeout=10)["taken"]
-        ids.append(proxy.points[-1]["id"])
-    slot = 1_798_459_200 // 300             # noon
-    assert ids == [str(uuid.uuid5(uuid.UUID("6f0c3b0e-3d0b-5c0a-9a52-6d0d1b7b5a11"), f"service.memory ok {replica} {slot}"))
-                   for replica in ("a", "a", "b")]
-
-
 @pytest.mark.needs("serve")
-@pytest.mark.parametrize("method", ["GET", "HEAD"])
-def test_any_request_has_it_look(player: Player, proxy: Proxy, container: Container, method: str):
+def test_a_clock_asks_for_it(player: Player, proxy: Proxy, container: Container):
+    """With the token that the service itself sends with. Nothing else has it look, and it isn't a request that is timed."""
     port = player("serve")["port"]
-    player.start(proxy.url)
     container.at(NOON)
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-    connection.request(method, "/health")
-    connection.getresponse().read()
-    connection.close()
-    until(lambda: seen(player, proxy), "a look")
-    assert seen(player, proxy) == [(MEMORY, 436.207616)]
+
+    def ask(method: str, path: str, **headers: str) -> int:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        connection.request(method, path, headers=headers)
+        answer = connection.getresponse()
+        answer.read()
+        connection.close()
+        return answer.status
+
+    right = {"Authorization": "Bearer secret"}
+    assert ask("POST", "/hardware", **right) == 401         # it hasn't started, so there is no right one
+    player.start(proxy.url)
+    assert [ask("POST", "/hardware", **headers) for headers in (
+        {}, {"Authorization": ""}, {"Authorization": "Bearer "}, {"Authorization": "secret"}, {"Authorization": "Bearer secre"},
+        {"Authorization": "Bearer secret2"}, {"Authorization": "Bearer s\xe9cret"})] == [401] * 7
+    assert ask("GET", "/health") == 200 and ask("GET", "/things/7", **right) == 200
+    until(lambda: seen(player, proxy), "the request")
+    assert [name for name, _ in seen(player, proxy)] == ["api.request"]
+    assert ask("POST", "/hardware", **right) == 204
+    assert seen(player, proxy)[1:] == [(MEMORY, 436.207616)]

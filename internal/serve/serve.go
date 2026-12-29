@@ -103,12 +103,13 @@ func (s *Server) API(mux *http.ServeMux) huma.API {
 	return api
 }
 
-// Handler is the whole server: the calls behind the token, and the health check in front of it.
+// Handler is the whole server: the calls behind the token, and in front of it what any service of ours answers about itself.
 func (s *Server) Handler() http.Handler {
 	calls := http.NewServeMux()
 	s.API(calls)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
+	mux.HandleFunc("POST /hardware", metrics.ServeHardware) // what it takes itself, which its client sends here like anybody's
 	mux.Handle("/v1/", s.guard(unpacked(calls)))
 	return mux
 }
@@ -185,7 +186,6 @@ func (s *Server) failed(err error, from, event string) error {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	metrics.Hardware() // the watcher asks every minute, and that is often enough
 	ctx, cancel := context.WithTimeout(r.Context(), pingTime)
 	defer cancel()
 	w.Header().Set("Content-Type", "application/json")

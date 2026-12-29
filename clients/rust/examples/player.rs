@@ -11,7 +11,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{StatusCode, header};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, post};
 use metrics_client::{Check, InARow, Level, Metric, More, Settings, inside, more, on};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -203,6 +203,7 @@ fn said(o: &Order) -> More {
 fn serve() -> u16 {
     let routes = Router::new()
         .route("/health", get(|| async {}))
+        .route("/hardware", post(metrics_client::serve_hardware))
         .route("/things/{id}", get(|| async { "a thing" }).post(|| async { StatusCode::CONFLICT }))
         .route("/down", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
         .route("/crash", get(crash))

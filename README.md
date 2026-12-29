@@ -63,7 +63,7 @@ Two are for the calendar. Nothing here waits for a time of day, so something tha
 A 503 means hold on to it and send it again. A 4xx means that the same thing would only be refused again, but for a 401:
 that may be a token that is being changed.
 
-`GET /health` is 200 while the database answers.
+`GET /health` is 200 while the database answers. `POST /hardware` is under [What a container takes](#what-a-container-takes).
 
 The types come from [typestry](https://github.com/court-vision/typestry), as its `metrics` document. Change a message in
 `internal/contract`, and typestry's README says how it travels.
@@ -192,27 +192,39 @@ the outermost.
   inside `Timed` ends an answer that broke halfway as if it were whole, so that one keeps the status it began with.
 - An event stream is timed until its first byte: how long it stays open says nothing of how fast it was.
 - A route for any method has `OTHER` where the request's isn't one of HTTP's own, so no caller writes a subject.
-- Left out: `/health`, `/ping` and `/`, `OPTIONS` and `HEAD`, and a path that no route is for.
+- Left out: `/health`, `/ping`, `/` and `/hardware`, `OPTIONS` and `HEAD`, and a path that no route is for.
 
 ### What a container takes
 
 `service.memory` and `service.cpu` are the same metrics in every service too. A client reads them itself, from the files that
 Linux keeps about the container it runs in, so nobody needs a key to the host for them.
 
-- Whatever times a server's requests also looks at the container, once in five minutes, as a request comes in. A health check
-  is one, so a service that is asked every minute whether it is up says what it takes all day. Nothing wakes up for it: a
-  service that sleeps stays asleep, and says nothing meanwhile. One that doesn't time its requests with the client calls
-  `metrics_client.hardware()` in its health check (`metrics.Hardware()` in Go).
+It does so when it is asked, and keeps no time: whoever has a clock calls `POST /hardware` on each service, as often as it likes
+(for us that is gofer's clock). The call carries `Authorization: Bearer $METRICS_TOKEN`, the token that the service itself sends
+with. It is answered with a 204 once the reading is in the queue, and with a 401 for any other token. A service gives the route
+in one line:
+
+```python
+app.add_route("/hardware", when_asked(metrics_client.hardware), methods=["POST"])       # metrics_client.asgi, for FastAPI or Starlette
+```
+```go
+mux.HandleFunc("POST /hardware", metrics.ServeHardware)
+```
+```rust
+router.route("/hardware", post(metrics_client::serve_hardware))                         // the feature `axum`
+```
+
 - `service.memory` is in MB, a million bytes each, with the files that are kept in memory, as Railway bills it. Where the
   container is a small machine of its own, it is what that whole machine has in use.
 - `service.cpu` is in percent of one core, since the look before: 200 is two cores that were busy all the time. The first look
-  after a start has none, nor has one that comes within a minute of the last: the next goes by the one before it.
-- A container counts once, however many processes in it have a client.
+  after a start has none. Where a service runs as several processes, each goes by its own last look, and all of them read the
+  same container.
 - Where Linux keeps no such files, as on a Mac, nothing is measured and nothing is said of it.
+- A service that sleeps when idle is woken by the call, so leave it out.
 
-This service measures nothing that nobody pushed. Its own two come from the Go client in it, which sends them to its own address.
-The database has no client, so the data platform asks it for the same files and pushes `database.memory` and `database.cpu`
-(`metrics_client.container.Container` does the reading).
+This service has the route as well: its own two come from the Go client in it, which sends them to its own address. The database
+has no client, so the data platform reads the same files through it and pushes `database.memory` and `database.cpu`, by a route
+of its own (`metrics_client.container.Container` does the reading).
 
 ### Counting something once
 

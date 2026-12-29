@@ -37,10 +37,11 @@ def _more(o: dict[str, Any]) -> dict[str, Any]:
 
 def _serve() -> int:
     """Answers a few routes, each request timed."""
-    from metrics_client.asgi import Timed       # a service that times none doesn't say that it does
+    from metrics_client.asgi import Timed, when_asked       # a service that times none doesn't say that it does
 
     app = FastAPI()
     app.add_middleware(Timed)
+    app.add_route("/hardware", when_asked(metrics_client.hardware), methods=["POST"])
 
     @app.get("/health")
     async def health() -> None: ...

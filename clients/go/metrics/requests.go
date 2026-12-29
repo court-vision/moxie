@@ -28,16 +28,13 @@ const left = 499
 //
 // A status under 400 is ok, one under 500 is a normal no, and any other is a failure, as a panic is. A caller who left before
 // there was an answer is a no with status 499. Left out are a path that no route is for, HEAD and OPTIONS, and what only asks
-// whether the service is up: /health, /ping and /. An event stream is timed until it starts, since how long it stays open says
-// nothing of how fast it was.
-//
-// Any request that comes in, a health check too, also has it look at the container now and then, as Hardware does.
+// about the service itself: /health, /ping, / and /hardware. An event stream is timed until it starts, since how long it stays
+// open says nothing of how fast it was.
 //
 // It has to be handed the mux's own request, so nothing between the two may copy it (Request.WithContext does).
 func Requests(next http.Handler) http.Handler {
 	requests()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		Hardware()
 		if r.Method == http.MethodHead || r.Method == http.MethodOptions {
 			next.ServeHTTP(w, r)
 			return
@@ -116,7 +113,7 @@ func (a *answer) tell() {
 	a.told = true
 	// A pattern may begin with a method, and with a host: "GET /v1/players/{player_id}"
 	switch route = route[strings.IndexByte(route, '/'):]; route {
-	case "/health", "/ping", "/", "/{$}":
+	case "/health", "/ping", "/", "/{$}", "/hardware":
 		return
 	}
 	more := []More{On(method(a.r) + " " + route), At(a.began), Took(time.Since(a.began)), Label("status", a.status)}

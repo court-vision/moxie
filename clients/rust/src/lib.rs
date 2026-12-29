@@ -42,7 +42,7 @@ pub use container::hardware;
 pub use messages::{Level, Outcome, Point};
 pub use metric::{Check, InARow, Measured, Metric, More, more, on};
 #[cfg(feature = "axum")]
-pub use requests::requests;
+pub use requests::{requests, serve_hardware};
 
 /// Where a service sends what it measures, and what that is.
 pub struct Settings<'a> {
