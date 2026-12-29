@@ -14,9 +14,7 @@ until its first byte, since how long it stays open says nothing about how fast i
 
 A service that already knows how long its requests took says so with `answered`, and needs no middleware.
 
-How much memory and processor its container takes is measured each time a clock asks for it, by a route:
-
-    app.add_route("/hardware", when_asked(metrics_client.hardware), methods=["POST"])
+How much memory and processor its container takes is measured each time a clock asks for it, by a route (`hardware`).
 """
 
 from __future__ import annotations
@@ -116,7 +114,7 @@ class Timed:
 
 def when_asked(look: Callable[[], None]) -> Callable[[Request], Awaitable[Response]]:
     """A route by which a clock has the service take a look. Who asks brings the token that `start` was given, as a bearer.
-    `look` is `metrics_client.hardware`, or one of the service's own at something that can't measure itself."""
+    `look` is `hardware.look`, or one of the service's own at something that can't measure itself."""
     async def answer(request: Request) -> Response:
         kind, _, token = request.headers.get("authorization", "").partition(" ")
         if kind != "Bearer" or not token_is(token):

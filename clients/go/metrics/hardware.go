@@ -13,7 +13,7 @@ import (
 var (
 	own hardware.Meter
 
-	// A service whose container can't be read doesn't say that it measures these
+	// A service that never looks doesn't say that it measures these
 	memory = sync.OnceValue(func() *Metric {
 		return New(Spec{Name: "service.memory", Unit: "MB",
 			About: "The memory that a service's container takes, with the files that are kept in it"})
@@ -44,15 +44,19 @@ func Hardware() {
 
 // ServeHardware has the service measure its hardware each time it is asked, for a clock to call:
 //
-//	mux.HandleFunc("POST /hardware", metrics.ServeHardware)
+//	mux.HandleFunc("POST /hardware", metrics.ServeHardware())
 //
 // Who asks brings the token that Start was given, as a bearer. Until Start nobody has the right one.
-func ServeHardware(w http.ResponseWriter, r *http.Request) {
-	token := key.Load()
-	if token == nil || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+*token)) != 1 {
-		http.Error(w, "needs the token of the metrics proxy", http.StatusUnauthorized)
-		return
+func ServeHardware() http.HandlerFunc {
+	memory()
+	cpu()
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := key.Load()
+		if token == nil || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+*token)) != 1 {
+			http.Error(w, "needs the token of the metrics proxy", http.StatusUnauthorized)
+			return
+		}
+		Hardware()
+		w.WriteHeader(http.StatusNoContent)
 	}
-	Hardware()
-	w.WriteHeader(http.StatusNoContent)
 }

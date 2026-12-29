@@ -109,7 +109,7 @@ func (s *Server) Handler() http.Handler {
 	s.API(calls)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
-	mux.HandleFunc("POST /hardware", metrics.ServeHardware) // what it takes itself, which its client sends here like anybody's
+	mux.HandleFunc("POST /hardware", metrics.ServeHardware()) // what it takes itself, which its client sends here like anybody's
 	mux.Handle("/v1/", s.guard(unpacked(calls)))
 	return mux
 }

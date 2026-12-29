@@ -4,29 +4,25 @@ service and in every language's client.
 They come from the files that Linux keeps about a container. One that is a small machine of its own has nothing about its memory
 there, and it is then the whole machine's. Where there are no such files, nothing is measured.
 
-Nothing here keeps time: whoever has a clock says when, by `metrics_client.asgi.when_asked`.
+Nothing here keeps time: whoever has a clock says when, by a route that a service gives it.
+
+    from metrics_client import hardware
+    from metrics_client.asgi import when_asked
+
+    app.add_route("/hardware", when_asked(hardware.look), methods=["POST"])
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
-from functools import cache
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from metrics_client.metrics import Metric, metric
+from metrics_client.metrics import metric
 
-
-# A service whose container can't be read doesn't say that it measures these
-@cache
-def _memory() -> Metric:
-    return metric("service.memory", "The memory that a service's container takes, with the files that are kept in it", unit="MB")
-
-
-@cache
-def _cpu() -> Metric:
-    return metric("service.cpu", "How much of a processor's core a service's container took since the last look", unit="% of a core")
+MEMORY = metric("service.memory", "The memory that a service's container takes, with the files that are kept in it", unit="MB")
+CPU = metric("service.cpu", "How much of a processor's core a service's container took since the last look", unit="% of a core")
 
 
 class Reading(NamedTuple):
@@ -42,7 +38,7 @@ class _Took(NamedTuple):
 
 class Container:
     """One container, by what `read` says is in a file there, or None where there is no such file. A service's own needs none of
-    this: `hardware` is for that. It is for something that can't measure itself, such as a database that a service can ask."""
+    this: `look` is for that. It is for something that can't measure itself, such as a database that a service can ask."""
 
     def __init__(self, read: Callable[[str], Optional[str]],
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
@@ -91,10 +87,10 @@ def _line(text: str, word: str) -> Optional[int]:
 _own = Container(files())
 
 
-def hardware() -> None:
-    """Measures it now. `metrics_client.asgi.when_asked` makes the route by which a clock asks for it."""
+def look() -> None:
+    """Measures the service's own container now."""
     seen = _own.look()
     if seen.memory is not None:
-        _memory().ok(value=seen.memory, at=seen.at)
+        MEMORY.ok(value=seen.memory, at=seen.at)
     if seen.cpu is not None:
-        _cpu().ok(value=seen.cpu, at=seen.at)
+        CPU.ok(value=seen.cpu, at=seen.at)

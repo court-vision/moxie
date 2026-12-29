@@ -10,9 +10,10 @@ use axum::extract::{MatchedPath, Request};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
+use axum::routing::{MethodRouter, post};
 use http_body::{Frame, SizeHint};
 
-use crate::container::hardware;
+use crate::container::{CPU, MEMORY, hardware};
 use crate::messages::Level;
 use crate::metric::{InARow, Metric, on};
 use crate::queue::PROCESS;
@@ -46,11 +47,17 @@ pub fn requests<S: Clone + Send + Sync + 'static>(routes: Router<S>) -> Router<S
 ///
 /// ```
 /// # let routes: axum::Router = axum::Router::new();
-/// let routes = routes.route("/hardware", axum::routing::post(metrics_client::serve_hardware));
+/// let routes = routes.route("/hardware", metrics_client::serve_hardware());
 /// ```
 ///
 /// Who asks brings the token that `start` was given, as a bearer. Until `start` nobody has the right one.
-pub async fn serve_hardware(headers: HeaderMap) -> StatusCode {
+pub fn serve_hardware<S: Clone + Send + Sync + 'static>() -> MethodRouter<S> {
+    crate::declare(&MEMORY);
+    crate::declare(&CPU);
+    post(look)
+}
+
+async fn look(headers: HeaderMap) -> StatusCode {
     if !headers.get(header::AUTHORIZATION).is_some_and(|said| PROCESS.same_token(said.as_bytes())) {
         return StatusCode::UNAUTHORIZED;
     }

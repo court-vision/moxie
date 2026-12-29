@@ -205,13 +205,13 @@ with. It is answered with a 204 once the reading is in the queue, and with a 401
 in one line:
 
 ```python
-app.add_route("/hardware", when_asked(metrics_client.hardware), methods=["POST"])       # metrics_client.asgi, for FastAPI or Starlette
+app.add_route("/hardware", when_asked(hardware.look), methods=["POST"])     # FastAPI or Starlette, from metrics_client.asgi and metrics_client
 ```
 ```go
-mux.HandleFunc("POST /hardware", metrics.ServeHardware)
+mux.HandleFunc("POST /hardware", metrics.ServeHardware())
 ```
 ```rust
-router.route("/hardware", post(metrics_client::serve_hardware))                         // the feature `axum`
+router.route("/hardware", metrics_client::serve_hardware())                 // the feature `axum`
 ```
 
 - `service.memory` is in MB, a million bytes each, with the files that are kept in memory, as Railway bills it. Where the
@@ -219,12 +219,12 @@ router.route("/hardware", post(metrics_client::serve_hardware))                 
 - `service.cpu` is in percent of one core, since the look before: 200 is two cores that were busy all the time. The first look
   after a start has none. Where a service runs as several processes, each goes by its own last look, and all of them read the
   same container.
-- Where Linux keeps no such files, as on a Mac, nothing is measured and nothing is said of it.
+- Where Linux keeps no such files, as on a Mac, nothing is measured.
 - A service that sleeps when idle is woken by the call, so leave it out.
 
 This service has the route as well: its own two come from the Go client in it, which sends them to its own address. The database
 has no client, so the data platform reads the same files through it and pushes `database.memory` and `database.cpu`, by a route
-of its own (`metrics_client.container.Container` does the reading).
+of its own (`metrics_client.hardware.Container` does the reading).
 
 ### Counting something once
 

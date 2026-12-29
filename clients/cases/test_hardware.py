@@ -85,7 +85,6 @@ def test_nothing_that_can_be_told(player: Player, proxy: Proxy, container: Conta
     player("hardware")
     player("ok", name="plain")
     assert seen(player, proxy) == [("plain", None)]
-    assert not {MEMORY, CPU} & said(proxy).keys()
 
 
 def test_it_started_again(player: Player, proxy: Proxy, container: Container):
@@ -113,6 +112,8 @@ def test_a_clock_asks_for_it(player: Player, proxy: Proxy, container: Container)
     right = {"Authorization": "Bearer secret"}
     assert ask("POST", "/hardware", **right) == 401         # it hasn't started, so there is no right one
     player.start(proxy.url)
+    until(lambda: proxy.said, "the start")
+    assert {MEMORY, CPU} <= {metric["name"] for metric in proxy.said[0]["metrics"]}      # known before the first reading
     assert [ask("POST", "/hardware", **headers) for headers in (
         {}, {"Authorization": ""}, {"Authorization": "Bearer "}, {"Authorization": "secret"}, {"Authorization": "Bearer secre"},
         {"Authorization": "Bearer secret2"}, {"Authorization": "Bearer s\xe9cret"})] == [401] * 7

@@ -7,11 +7,10 @@ use std::time::{Duration, SystemTime};
 
 use crate::metric::{Metric, more};
 
-// The proxy hears of these with their first point, so a service whose container can't be read doesn't say that it measures them
-static MEMORY: Metric =
+pub static MEMORY: Metric =
     Metric::new("service.memory", "The memory that a service's container takes, with the files that are kept in it")
         .unit("MB");
-static CPU: Metric =
+pub static CPU: Metric =
     Metric::new("service.cpu", "How much of a processor's core a service's container took since the last look")
         .unit("% of a core");
 
