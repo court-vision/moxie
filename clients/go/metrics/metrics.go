@@ -67,6 +67,7 @@ func Start(s Settings) {
 	}
 	switch {
 	case s.URL != "" && s.Token != "":
+		key.Store(&s.Token)
 		queue.Process.Start(s.Service, queue.PostsTo(s.URL, s.Token), s.Log)
 	case s.URL != "" || s.Token != "":
 		s.Log.Warn("metrics_off", "why", "there is only one of an address and a token")

@@ -32,8 +32,7 @@ about to have its points read back.
 """
 
 from metrics_client.client import flush, recording, start, stop
-from metrics_client.container import hardware
 from metrics_client.metrics import Check, Metric, Run, check, in_a_row, metric, often, over, silent
 
-__all__ = ["Check", "Metric", "Run", "check", "flush", "hardware", "in_a_row", "metric", "often", "over", "recording", "silent",
-           "start", "stop"]
+__all__ = ["Check", "Metric", "Run", "check", "flush", "in_a_row", "metric", "often", "over", "recording", "silent", "start",
+           "stop"]

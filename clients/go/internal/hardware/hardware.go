@@ -3,21 +3,13 @@
 package hardware
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
-
-// Every is how long a look counts for: there is one in each five minutes of the clock.
-const Every = 5 * time.Minute
-
-// shortest is the least time that says how busy the processor is. Two looks may be seconds apart, around a boundary of five minutes.
-const shortest = time.Minute
 
 // A container has the first two about itself. One that is a small machine of its own has nothing in the first, and its memory is
 // then the whole machine's, in the third.
@@ -30,36 +22,15 @@ const (
 // Reading is what a look found. What couldn't be told is nil.
 type Reading struct {
 	Memory *float64 // in MB, a million bytes each
-	CPU    *float64 // in percent of one core, since the last look
+	CPU    *float64 // in percent of one core, since the look before
 }
 
-// Meter looks again and again.
-type Meter struct {
-	slot atomic.Int64 // the five minutes that the last look was in
+// Meter looks again and again. It keeps the processor time that the last look found.
+type Meter struct{ last atomic.Pointer[took] }
 
-	mu   sync.Mutex
-	at   time.Time // when the processor time was last read
+type took struct {
+	at   time.Time
 	used time.Duration
-}
-
-// slotOf is which five minutes a moment is in. None crosses midnight UTC, and what counts once does so by the day.
-func slotOf(now time.Time) int64 { return now.Unix() / int64(Every/time.Second) }
-
-// Once is what a container's readings of these five minutes have in common, whichever process looked: they count once. Another
-// container of the same service has its own.
-func Once(now time.Time) string {
-	container := os.Getenv("RAILWAY_REPLICA_ID")
-	if container == "" {
-		container, _ = os.Hostname()
-	}
-	return fmt.Sprintf("%s %d", container, slotOf(now))
-}
-
-// Due says whether to look now. It says so to one caller in each five minutes, and not to one that comes late, with a moment
-// from before the last look.
-func (m *Meter) Due(now time.Time) bool {
-	slot, last := slotOf(now), m.slot.Load()
-	return slot > last && m.slot.CompareAndSwap(last, slot)
 }
 
 // Look reads the files, below root: "/" but in a test. The first look can't tell how busy the processor was, since that takes two.
@@ -70,7 +41,7 @@ func (m *Meter) Look(root string, now time.Time) Reading {
 		return r // not Linux, or one that keeps these files another way: what there is may then be about the machine it shares
 	}
 	if used, is := line(about, "usage_usec"); is {
-		r.CPU = m.busy(time.Duration(used)*time.Microsecond, now)
+		r.CPU = m.busy(took{at: now, used: time.Duration(used) * time.Microsecond})
 	}
 	if text, _ := read(root, memoryFile); text != "" {
 		if bytes, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64); err == nil {
@@ -86,18 +57,12 @@ func (m *Meter) Look(root string, now time.Time) Reading {
 	return r
 }
 
-func (m *Meter) busy(used time.Duration, now time.Time) *float64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	before, since := m.used, m.at
-	if !since.IsZero() && now.Sub(since) < shortest {
-		return nil // the next look goes by the one before this. Less than nothing has passed when a later look was faster
-	}
-	m.used, m.at = used, now
-	if since.IsZero() || used < before { // it started again
+func (m *Meter) busy(now took) *float64 {
+	before := m.last.Swap(&now)
+	if before == nil || now.used < before.used || !now.at.After(before.at) { // the first, or it started again
 		return nil
 	}
-	percent := 100 * float64(used-before) / float64(now.Sub(since))
+	percent := 100 * float64(now.used-before.used) / float64(now.at.Sub(before.at))
 	return &percent
 }
 

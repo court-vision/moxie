@@ -257,6 +257,7 @@ fn labeled(said: More, labels: &BTreeMap<String, Value>) -> More {
 fn serve() -> u16 {
     let routes = Router::new()
         .route("/health", get(|| async {}))
+        .route("/hardware", metrics_client::serve_hardware())
         .route("/things/{id}", get(|| async { "a thing" }).post(|| async { StatusCode::CONFLICT }))
         .route("/down", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
         .route("/crash", get(crash))

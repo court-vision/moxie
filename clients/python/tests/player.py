@@ -16,7 +16,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
 
 import metrics_client
-from metrics_client import client, container
+from metrics_client import client
 
 
 def _spec(o: dict[str, Any]) -> dict[str, Any]:
@@ -72,10 +72,12 @@ def _more(o: dict[str, Any]) -> dict[str, Any]:
 
 def _serve() -> int:
     """Answers a few routes, each request timed."""
-    from metrics_client.asgi import Timed       # a service that times none doesn't say that it does
+    from metrics_client import hardware     # a service that does neither doesn't say that it does
+    from metrics_client.asgi import Timed, when_asked
 
     app = FastAPI()
     app.add_middleware(Timed)
+    app.add_route("/hardware", when_asked(hardware.look), methods=["POST"])
 
     @app.get("/health")
     async def health() -> None: ...
@@ -149,10 +151,12 @@ def play(o: dict[str, Any]) -> dict[str, Any]:
         case "is":
             return {"so": _made[o["name"]](o["so"], saw=o.get("value"), why=o.get("why"), **_more(o))}
         case "container":
+            from metrics_client import hardware
             at = datetime.fromisoformat(o["at"])
-            container._own.read, container._own.now = container.files(o["root"]), lambda: at
+            hardware._own.read, hardware._own.now = hardware.files(o["root"]), lambda: at
         case "hardware":
-            metrics_client.hardware()
+            from metrics_client import hardware
+            hardware.look()
         case "serve":
             return {"port": _serve()}
         case other:

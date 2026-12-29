@@ -128,7 +128,7 @@ def test_an_alert_reaches_a_phone_once(proxy: Proxy, phone: Phone, player: Playe
     move("failed", 25, "no reason")         # the proxy isn't there yet, and nothing notices
     time.sleep(0.3)
     proxy.start()
-    until(lambda: sql("SELECT count(*) FROM ops.metric_points WHERE service = 'backend'") == "1", "the first point")
+    until(lambda: sql("SELECT count(*) FROM ops.metric_points") == "1", "the first point")
     assert sql("SELECT rules->0->>'title' FROM ops.metrics WHERE name = 'espn.move'") == "Moves fail"
     assert phone.asked == 0
 
@@ -142,7 +142,7 @@ def test_an_alert_reaches_a_phone_once(proxy: Proxy, phone: Phone, player: Playe
     until(lambda: phone.got, "the alert from the next build")
     until(lambda: sql("SELECT failures FROM ops.alerts") == "3", "the third failure")
     move("failed", 25, "nor now")
-    until(lambda: sql("SELECT count(*) FROM ops.metric_points WHERE service = 'backend'") == "4", "the fourth")
+    until(lambda: sql("SELECT count(*) FROM ops.metric_points") == "4", "the fourth")
 
     move("ok", 25)
     move("refused", 25, "roster is full")
@@ -152,7 +152,7 @@ def test_an_alert_reaches_a_phone_once(proxy: Proxy, phone: Phone, player: Playe
     assert (first["title"], first["by"], first["user_id"]) == ("Moves fail", "push", 1)
     assert "still no reason" in first["body"] and "What to do: Look at one." in first["body"]
     assert second["title"] == "Recovered: Moves fail" and second["tag"] == first["tag"] and second["key"] != first["key"]
-    assert sql("SELECT concat_ws(' ', points, ok, refused, failed) FROM ops.metric_days WHERE service = 'backend'") == "6 1 1 4"
+    assert sql("SELECT concat_ws(' ', points, ok, refused, failed) FROM ops.metric_days") == "6 1 1 4"
 
 
 def test_one_that_fails_now_and_then_and_one_that_is_slow(proxy: Proxy, phone: Phone, player: Player):
@@ -212,10 +212,13 @@ def test_another_token(proxy: Proxy, players: Callable[[], Player]):
 
 
 def test_the_proxy_says_what_it_takes(proxy: Proxy):
-    """A health check has it look, and here every start has asked for one. It sends that to itself, as any service does."""
+    """When it is asked to, like any service. It sends that to itself."""
     if not Path("/sys/fs/cgroup/cpu.stat").exists():
         assert not os.environ.get("CI"), "CI has it"
         pytest.skip("Linux keeps no such file here")
     proxy.start()
+    ask = urllib.request.Request(proxy.url + "/hardware", method="POST", headers={"Authorization": "Bearer secret"})
+    with urllib.request.urlopen(ask, timeout=10) as answer:
+        assert answer.status == 204
     until(lambda: sql("SELECT count(*) FROM ops.metric_points WHERE service = 'moxie' AND metric = 'service.memory'") == "1", "its memory")
     assert sql("SELECT unit FROM ops.metrics WHERE service = 'moxie' AND name = 'service.memory'") == "MB"

@@ -51,7 +51,7 @@ pub use container::hardware;
 pub use messages::{Level, Outcome, Point};
 pub use metric::{Check, Measured, Metric, More, more, on};
 #[cfg(feature = "axum")]
-pub use requests::requests;
+pub use requests::{requests, serve_hardware};
 pub use rules::{InARow, Often, Over, Silent};
 pub use run::Run;
 
