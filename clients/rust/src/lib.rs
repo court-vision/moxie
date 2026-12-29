@@ -28,6 +28,7 @@
 //! waits: a point goes in a queue in memory, and a thread that lives only while there is something to send sends it. [`flush`]
 //! alone waits, for a caller that is about to have its points read back, and `stop`.
 
+mod container;
 mod messages;
 mod metric;
 mod queue;
@@ -37,10 +38,11 @@ mod requests;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+pub use container::hardware;
 pub use messages::{Level, Outcome, Point};
 pub use metric::{Check, InARow, Measured, Metric, More, more, on};
 #[cfg(feature = "axum")]
-pub use requests::requests;
+pub use requests::{requests, serve_hardware};
 
 /// Where a service sends what it measures, and what that is.
 pub struct Settings<'a> {
@@ -114,6 +116,7 @@ impl Drop for Recording {
 pub mod inside {
     use std::time::Duration;
 
+    pub use crate::container::pretend;
     pub use crate::queue::{FIRST_PACE, TIMEOUT, WAITS};
 
     pub fn wait_between_tries(waits: Vec<Duration>) {

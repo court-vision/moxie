@@ -180,6 +180,15 @@ impl Queue {
         Ok(())
     }
 
+    /// Whether these are the words that go with each call to the proxy, `Bearer` and the token. Until the start none are.
+    #[cfg(feature = "axum")]
+    pub fn same_token(&self, said: &[u8]) -> bool {
+        let q = self.lock();
+        let Some(ours) = q.post.as_ref().map(|post| post.token.as_bytes()) else { return false };
+        // Every byte is looked at, so how long it takes says nothing of where they differ
+        ours.len() == said.len() && ours.iter().zip(said).fold(0, |odd, (a, b)| odd | (a ^ b)) == 0
+    }
+
     /// Keeps a point until it is sent.
     pub fn add(&'static self, what: &dyn Measured, mut point: Point) {
         let mut q = self.lock();

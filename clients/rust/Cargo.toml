@@ -6,7 +6,7 @@ description = "Little checks in the code, and what a service measures, sent to t
 publish = false
 
 [features]
-# Times the requests of an axum server
+# Times the requests of an axum server, and answers a clock that asks for its hardware
 axum = ["dep:axum", "dep:http-body"]
 
 [dependencies]

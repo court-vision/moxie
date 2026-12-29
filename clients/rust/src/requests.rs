@@ -1,4 +1,4 @@
-//! Times what an axum server answers.
+//! For an axum server: times what it answers, and has it measure its hardware when a clock asks.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -7,13 +7,16 @@ use std::time::{Instant, SystemTime};
 use axum::Router;
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{MatchedPath, Request};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
+use axum::routing::{MethodRouter, post};
 use http_body::{Frame, SizeHint};
 
+use crate::container::{CPU, MEMORY, hardware};
 use crate::messages::Level;
 use crate::metric::{InARow, Metric, on};
+use crate::queue::PROCESS;
 
 /// The same metric in every service and language, so a page can put them side by side.
 static REQUESTS: Metric =
@@ -32,12 +35,34 @@ const LEFT: u16 = 499;
 ///
 /// A status under 400 is ok, one under 500 is a normal no, and any other is a failure, as a panic is and a body that breaks
 /// off. A caller who left before there was an answer is a no with status 499. Left out are a path or a method that no route is
-/// for, HEAD and OPTIONS, and what only asks whether the service is up: /health, /ping and /. With them goes every answer 405,
-/// since axum's to a wrong method can't be told from a handler's own. An event stream is timed until its first byte, since how
-/// long it stays open says nothing of how fast it was.
+/// for, HEAD and OPTIONS, and what only asks about the service itself: /health, /ping, / and /hardware. With them goes every
+/// answer 405, since axum's to a wrong method can't be told from a handler's own. An event stream is timed until its first byte,
+/// since how long it stays open says nothing of how fast it was.
 pub fn requests<S: Clone + Send + Sync + 'static>(routes: Router<S>) -> Router<S> {
     crate::declare(&REQUESTS);
     routes.layer(middleware::from_fn(time))
+}
+
+/// Has the service measure its hardware each time it is asked, for a clock to call:
+///
+/// ```
+/// # let routes: axum::Router = axum::Router::new();
+/// let routes = routes.route("/hardware", metrics_client::serve_hardware());
+/// ```
+///
+/// Who asks brings the token that `start` was given, as a bearer. Until `start` nobody has the right one.
+pub fn serve_hardware<S: Clone + Send + Sync + 'static>() -> MethodRouter<S> {
+    crate::declare(&MEMORY);
+    crate::declare(&CPU);
+    post(look)
+}
+
+async fn look(headers: HeaderMap) -> StatusCode {
+    if !headers.get(header::AUTHORIZATION).is_some_and(|said| PROCESS.same_token(said.as_bytes())) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    hardware();
+    StatusCode::NO_CONTENT
 }
 
 async fn time(request: Request, next: Next) -> Response {
@@ -71,7 +96,9 @@ struct Timed {
 impl Timed {
     fn of(request: &Request) -> Option<Timed> {
         let path = request.extensions().get::<MatchedPath>()?.as_str();
-        if matches!(*request.method(), Method::HEAD | Method::OPTIONS) || matches!(path, "/health" | "/ping" | "/") {
+        if matches!(*request.method(), Method::HEAD | Method::OPTIONS)
+            || matches!(path, "/health" | "/ping" | "/" | "/hardware")
+        {
             return None;
         }
         let route = Some(format!("{} {path}", method(request)));

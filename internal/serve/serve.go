@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
 
+	"github.com/court-vision/moxie/clients/go/metrics"
 	"github.com/court-vision/moxie/internal/contract"
 	"github.com/court-vision/moxie/internal/rules"
 	"github.com/court-vision/moxie/internal/store"
@@ -102,12 +103,13 @@ func (s *Server) API(mux *http.ServeMux) huma.API {
 	return api
 }
 
-// Handler is the whole server: the calls behind the token, and the health check in front of it.
+// Handler is the whole server: the calls behind the token, and in front of it what any service of ours answers about itself.
 func (s *Server) Handler() http.Handler {
 	calls := http.NewServeMux()
 	s.API(calls)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
+	mux.HandleFunc("POST /hardware", metrics.ServeHardware()) // what it takes itself, which its client sends here like anybody's
 	mux.Handle("/v1/", s.guard(unpacked(calls)))
 	return mux
 }

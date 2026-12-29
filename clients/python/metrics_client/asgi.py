@@ -1,5 +1,7 @@
-"""How long a service takes to answer, by route: `api.request`, the one metric that means the same in every service and in
-every language's client.
+"""What a service that people or other services call has to say of itself: how long its requests take, and what its container does.
+
+How long a service takes to answer, by route, is `api.request`, which means the same in every service and in every language's
+client.
 
     from metrics_client.asgi import Timed
 
@@ -7,10 +9,12 @@ every language's client.
 
 Its subject is the method and the route's pattern (`GET /v1/players/{player_id}`), its value the time in ms, its label
 `status`. Under 400 is ok, 400 to 499 refused (a normal no, and 499 is a caller who left before there was an answer), the
-rest failed. A path that no route matched, a health check, a preflight and a HEAD are left out. A stream of events is timed
+rest failed. A path that no route matched, `QUIET`, a preflight and a HEAD are left out. A stream of events is timed
 until its first byte, since how long it stays open says nothing about how fast it was.
 
 A service that already knows how long its requests took says so with `answered`, and needs no middleware.
+
+How much memory and processor its container takes is measured each time a clock asks for it, by a route (`hardware`).
 """
 
 from __future__ import annotations
@@ -21,13 +25,17 @@ from collections.abc import Awaitable, Callable, Collection, MutableMapping
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from starlette.requests import Request
+from starlette.responses import Response
+
+from metrics_client.client import token_is
 from metrics_client.metrics import in_a_row, metric
 
 REQUESTS = metric("api.request", "A request that a service answered", subject="route", unit="ms", alert=in_a_row(
     5, level="warning", title="A route keeps failing",
     do="Look at the service's logs for that route, at the time of the last failure."))
 
-QUIET = frozenset({"/", "/health", "/ping"})
+QUIET = frozenset({"/", "/health", "/ping", "/hardware"})
 LEFT = 499      # nginx's word for a caller who left before there was an answer
 METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "CONNECT", "TRACE"})
 
@@ -102,6 +110,18 @@ class Timed:
             tell(LEFT if gone and not status else 500)
             raise
         tell(status or (LEFT if gone else 500))
+
+
+def when_asked(look: Callable[[], None]) -> Callable[[Request], Awaitable[Response]]:
+    """A route by which a clock has the service take a look. Who asks brings the token that `start` was given, as a bearer.
+    `look` is `hardware.look`, or one of the service's own at something that can't measure itself."""
+    async def answer(request: Request) -> Response:
+        kind, _, token = request.headers.get("authorization", "").partition(" ")
+        if kind != "Bearer" or not token_is(token):
+            return Response(status_code=401)
+        await asyncio.to_thread(look)
+        return Response(status_code=204)
+    return answer
 
 
 def route_of(scope: Scope) -> Optional[str]:

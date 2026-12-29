@@ -3,6 +3,7 @@ module github.com/court-vision/moxie
 go 1.26.10
 
 require (
+	github.com/court-vision/moxie/clients/go v0.0.0
 	github.com/court-vision/typestry/go v0.0.0-20261227203326-72bc4db5d463
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/google/uuid v1.6.0
@@ -21,3 +22,6 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
+
+// Its own client, as it is here
+replace github.com/court-vision/moxie/clients/go => ./clients/go

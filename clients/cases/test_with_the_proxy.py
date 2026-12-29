@@ -169,4 +169,17 @@ def test_another_token(proxy: Proxy, players: Callable[[], Player]):
     stranger("start", service="backend", url=proxy.url, token="guess", waits=[0.05])
     stranger("failed", name="m", why="broken")
     assert not stranger("flush", timeout=0.3)["taken"]      # it keeps trying: the token may be about to change
-    assert sql("SELECT count(*) FROM ops.metrics") == "0"
+    assert sql("SELECT count(*) FROM ops.metrics WHERE service = 'backend'") == "0"
+
+
+def test_the_proxy_says_what_it_takes(proxy: Proxy):
+    """When it is asked to, like any service. It sends that to itself."""
+    if not Path("/sys/fs/cgroup/cpu.stat").exists():
+        assert not os.environ.get("CI"), "CI has it"
+        pytest.skip("Linux keeps no such file here")
+    proxy.start()
+    ask = urllib.request.Request(proxy.url + "/hardware", method="POST", headers={"Authorization": "Bearer secret"})
+    with urllib.request.urlopen(ask, timeout=10) as answer:
+        assert answer.status == 204
+    until(lambda: sql("SELECT count(*) FROM ops.metric_points WHERE service = 'moxie' AND metric = 'service.memory'") == "1", "its memory")
+    assert sql("SELECT unit FROM ops.metrics WHERE service = 'moxie' AND name = 'service.memory'") == "MB"

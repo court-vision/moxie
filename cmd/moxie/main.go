@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/court-vision/moxie/clients/go/metrics"
 	"github.com/court-vision/moxie/internal/jobs"
 	"github.com/court-vision/moxie/internal/notify"
 	"github.com/court-vision/moxie/internal/serve"
@@ -131,12 +133,16 @@ func run(cfg config) error {
 	ended := make(chan error, 1)
 	go func() { ended <- srv.ListenAndServe() }()
 	log.Info().Str("port", cfg.port).Int("owners", len(cfg.owners)).Msg("moxie starting")
+	// What it measures of itself comes in like anybody's
+	metrics.Start(metrics.Settings{
+		Service: "moxie", URL: "http://127.0.0.1:" + cfg.port, Token: cfg.token, Log: slog.New(zerolog.NewSlogHandler(log))})
 	select {
 	case err := <-ended:
 		stop() // the teller lets go of its connection, which closing the database waits for
 		return err
 	case <-stopped.Done():
 	}
+	metrics.Stop(2 * time.Second) // while there is still somebody to take it
 	// The batches that are being saved get to finish. What isn't told yet is told by the next build.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

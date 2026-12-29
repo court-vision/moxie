@@ -8,6 +8,7 @@ answer. How long to wait between tries stays here, since it matters when nothing
 from __future__ import annotations
 
 import gzip
+import hmac
 import http.client
 import json
 import logging
@@ -301,13 +302,16 @@ def posts_to(url: str, token: str) -> Post:
     return post
 
 
+_token: Optional[str] = None
 _client = Client()
 os.register_at_fork(after_in_child=_client._reset)
 
 
 def start(service: str, *, url: Optional[str], token: Optional[str]) -> None:
     """Call it once the service runs, in each of its processes. Without an address nothing is kept."""
+    global _token
     if url and token:
+        _token = token
         _client.start(service, posts_to(url, token))
     elif url or token:
         log.warning("metrics_off: there is %s", "an address and no token" if url else "a token and no address")
@@ -328,6 +332,11 @@ def flush(timeout: float = 5.0) -> bool:
 
 def know(metric: metrics.Metric) -> None:
     _client.know(metric)
+
+
+def token_is(said: str) -> bool:
+    """Whether it is the token that `start` was given, for a route that only we may call. Until `start` none is."""
+    return _token is not None and hmac.compare_digest(said.encode(), _token.encode())
 
 
 def add(point: metrics.Point) -> None:

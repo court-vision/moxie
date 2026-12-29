@@ -37,10 +37,12 @@ def _more(o: dict[str, Any]) -> dict[str, Any]:
 
 def _serve() -> int:
     """Answers a few routes, each request timed."""
-    from metrics_client.asgi import Timed       # a service that times none doesn't say that it does
+    from metrics_client import hardware     # a service that does neither doesn't say that it does
+    from metrics_client.asgi import Timed, when_asked
 
     app = FastAPI()
     app.add_middleware(Timed)
+    app.add_route("/hardware", when_asked(hardware.look), methods=["POST"])
 
     @app.get("/health")
     async def health() -> None: ...
@@ -108,6 +110,13 @@ def play(o: dict[str, Any]) -> dict[str, Any]:
             getattr(_made[o["name"]], o["do"])(o["why"], value=o.get("value"), **_more(o))
         case "is":
             return {"so": _made[o["name"]](o["so"], saw=o.get("value"), why=o.get("why"), **_more(o))}
+        case "container":
+            from metrics_client import hardware
+            at = datetime.fromisoformat(o["at"])
+            hardware._own.read, hardware._own.now = hardware.files(o["root"]), lambda: at
+        case "hardware":
+            from metrics_client import hardware
+            hardware.look()
         case "serve":
             return {"port": _serve()}
         case other:
