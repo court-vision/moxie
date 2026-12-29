@@ -174,8 +174,8 @@ func TestABatchThatIsLostWhileALookWaitsForIt(t *testing.T) {
 	s.at(start)
 	s.mustSay(t, contract.Metric{Name: "m", About: "a thing", Rules: []contract.Rule{silent(3)}})
 	late := start.Add(4 * time.Hour)
-	s.mustTake(t, point("another", "", contract.OK, late)) // so the day has its table
 	s.at(late)
+	s.mustTake(t, point("another", "", contract.OK, late)) // so the day has its table
 	inTheWay, err := db.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -185,11 +185,16 @@ func TestABatchThatIsLostWhileALookWaitsForIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	waits := func(kind string) {
-		for one[int](t, db, `
-			SELECT count(*) FROM pg_locks
-			WHERE locktype = $1 AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`, kind) == 0 {
+		t.Helper()
+		for range 2000 {
+			if one[int](t, db, `
+				SELECT count(*) FROM pg_locks
+				WHERE locktype = $1 AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`, kind) > 0 {
+				return
+			}
 			time.Sleep(5 * time.Millisecond)
 		}
+		t.Fatalf("nobody waits for a lock of the kind %s", kind)
 	}
 	ctx, lose := context.WithCancel(t.Context())
 	lost := make(chan error, 1)
