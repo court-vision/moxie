@@ -18,7 +18,10 @@ import (
 	"github.com/court-vision/moxie/internal/store"
 )
 
-const oneDay = 24 * 60 * 60 // seconds
+const (
+	oneDay    = 24 * 60 * 60                    // seconds
+	mostSlice = math.MaxInt32 / oneDay * oneDay // 68 years, the most that Postgres counts in an int
+)
 
 // apart says whether the totals are told apart by it.
 func apart(ask contract.AskTotals, by contract.Apart) bool { return slices.Contains(ask.By, by) }
@@ -32,17 +35,22 @@ func daily(ask contract.AskTotals) bool {
 // Totals answers from the points where they are all still here and few enough to read. Where they aren't it answers from the daily
 // totals, or, if those can't tell, from the points of as many of the last days as may be read.
 func (r *Reader) Totals(ctx context.Context, ask contract.AskTotals) (contract.Totals, error) {
-	ask.Which = r.ends(ask.Which)
+	which, err := r.ends(ask.Which)
+	if err != nil {
+		return contract.Totals{}, err
+	}
+	ask.Which, ask.Slice = which, min(ask.Slice, mostSlice)
+	ask.Maps = slices.Compact(slices.Sorted(slices.Values(ask.Maps)))
 	kept := r.kept(ask.Which)
 	found := contract.Totals{Since: kept.Since, Until: *ask.Until, Slice: ask.Slice, Read: contract.FromPoints}
-	err := r.snapshot(ctx, func(tx pgx.Tx) error {
+	err = r.snapshot(ctx, func(tx pgx.Tx) error {
 		all, err := places(ctx, tx, kept)
 		if err != nil {
 			return err
 		}
 		there := newest(kept, all, 0)
 		if (len(there) < len(all) || kept.Since != ask.Since) && daily(ask) {
-			found.Read, found.Since = contract.FromDays, midnight(ask.Since)
+			found.Read, found.Since, found.Until = contract.FromDays, midnight(ask.Since), r.wholeDays(*ask.Until)
 			found.Slice = (ask.Slice + oneDay - 1) / oneDay * oneDay
 			ask.Slice = found.Slice
 			found.Totals, err = fromDays(ctx, tx, ask)
@@ -55,6 +63,18 @@ func (r *Reader) Totals(ctx context.Context, ask contract.AskTotals) (contract.T
 		return err
 	})
 	return found, err
+}
+
+// wholeDays is up to when the daily totals say how it went, for a question that ends at that time: they know of no part of a day.
+func (r *Reader) wholeDays(until time.Time) time.Time {
+	end := midnight(until.Add(oneDay*time.Second - 1))
+	if now := r.now(); end.After(now) { // the rest of today is still to come
+		end = now
+	}
+	if end.Before(until) {
+		return until
+	}
+	return end
 }
 
 // row is a total while it is put together.
@@ -109,6 +129,28 @@ func number(of string) string {
 	return "CASE WHEN jsonb_typeof(" + of + ") = 'number' THEN (" + of + ")::double precision END"
 }
 
+// counted is those rows, each with a size and how many points it stands for, and beside it how many have a size (many) and how many
+// of them one at or under its own (upto). The totals that are told apart by nothing or by those names are counted by themselves.
+func counted(rows string, by ...string) string {
+	apart := ""
+	if len(by) > 0 {
+		apart = "PARTITION BY " + strings.Join(by, ", ")
+	}
+	return ` FROM (
+		SELECT *, sum(stands_for) FILTER (WHERE size IS NOT NULL) OVER (` + apart + `) AS many,
+		       sum(stands_for) FILTER (WHERE size IS NOT NULL) OVER (` + apart + ` ORDER BY size) AS upto
+		FROM (` + rows + `) AS sized) AS counted`
+}
+
+// percentile is the size that such a share of the counted are at or under. It is what percentile_cont answers when each stands for one
+// and what store.Percentile answers with the daily totals: a service that is told to send a share of its successes still sends every
+// failure, so the points themselves would make the failures' sizes weigh too much.
+func percentile(share string) string {
+	place := share + "::float8 * (many - 1)"
+	under, over := "min(size) FILTER (WHERE upto > floor("+place+"))", "min(size) FILTER (WHERE upto > ceil("+place+"))"
+	return under + " + (" + over + " - " + under + ") * max(" + place + " - floor(" + place + "))"
+}
+
 func fromPoints(ctx context.Context, tx pgx.Tx, ask contract.AskTotals, at []place) ([]contract.Total, error) {
 	var q query
 	by, into := columns(ask, &q)
@@ -116,22 +158,27 @@ func fromPoints(ctx context.Context, tx pgx.Tx, ask contract.AskTotals, at []pla
 	if ask.Of != "" {
 		size = number("detail -> " + q.arg(ask.Of) + "::text")
 	}
-	different := "0"
+	different := "NULL"
 	if ask.Different != "" {
-		different = "count(DISTINCT labels ->> " + q.arg(ask.Different) + "::text)"
+		different = "labels ->> " + q.arg(ask.Different) + "::text"
 	}
-	sizes := func(share string) string {
-		return "percentile_cont(" + share + ") WITHIN GROUP (ORDER BY " + size + ")"
-	}
+	of := []string{"outcome", "at", "stands_for", size + " AS size", different + " AS different"}
 	numbers := []string{
 		"coalesce(sum(stands_for) FILTER (WHERE outcome = 'ok'), 0)", "coalesce(sum(stands_for) FILTER (WHERE outcome = 'refused'), 0)",
-		"coalesce(sum(stands_for) FILTER (WHERE outcome = 'failed'), 0)", "avg(" + size + ")", sizes("0.5"), sizes("0.75"), sizes("0.95"),
-		sizes("0.99"), "max(" + size + ")", "min(at)", "max(at)", different,
+		"coalesce(sum(stands_for) FILTER (WHERE outcome = 'failed'), 0)", "sum(size * stands_for) / max(many)", percentile("0.5"),
+		percentile("0.75"), percentile("0.95"), percentile("0.99"), "max(size)", "min(at)", "max(at)", "count(DISTINCT different)",
 	}
-	for _, name := range ask.Maps {
-		numbers = append(numbers, "count(*) FILTER (WHERE jsonb_typeof(detail -> "+q.arg(name)+"::text) = 'object')")
+	for i, name := range ask.Maps {
+		of = append(of, fmt.Sprintf("jsonb_typeof(detail -> %s::text) = 'object' AS had%d", q.arg(name), i))
+		numbers = append(numbers, fmt.Sprintf("coalesce(sum(stands_for) FILTER (WHERE had%d), 0)", i))
 	}
-	sql := "SELECT " + strings.Join(slices.Concat(by, numbers), ", ") + q.from(ask.Which, at, "")
+	var names []string
+	for i := range by {
+		names = append(names, fmt.Sprintf("by%d", i))
+		by[i] += " AS " + names[i]
+	}
+	sql := "SELECT " + strings.Join(slices.Concat(names, numbers), ", ") +
+		counted("SELECT "+strings.Join(slices.Concat(by, of), ", ")+q.from(ask.Which, at, ""), names...)
 	sql += grouped(len(by)) + fmt.Sprintf(" LIMIT %d", mostTotals+1)
 	rows, err := tx.Query(ctx, sql, q.args...)
 	if err != nil {
@@ -183,7 +230,7 @@ func addMaps(ctx context.Context, tx pgx.Tx, ask contract.AskTotals, at []place,
 	by, into := columns(ask, &q)
 	names := q.arg(ask.Maps)
 	from := q.from(ask.Which, at, "")
-	sql := "SELECT " + strings.Join(append(by, "map.name", "entry.key", "sum("+number("entry.value")+")"), ", ") + from + `
+	sql := "SELECT " + strings.Join(append(by, "map.name", "entry.key", "sum("+number("entry.value")+" * stands_for)"), ", ") + from + `
 		CROSS JOIN LATERAL unnest(` + names + `::text[]) AS map (name)
 		CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(detail -> map.name) = 'object' THEN detail -> map.name END) AS entry
 		` + grouped(len(by)+2)

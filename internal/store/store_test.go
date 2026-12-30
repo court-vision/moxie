@@ -94,6 +94,20 @@ func TestABatchSentTwiceIsKeptOnce(t *testing.T) {
 	}
 }
 
+func TestAValueThatIsPastAnything(t *testing.T) {
+	s, db := open(t)
+	p, q := point("m", "", contract.OK, now()), point("m", "", contract.OK, now())
+	p.Value, q.Value = ptr(math.MaxFloat64), ptr(math.MaxFloat64)
+	s.mustTake(t, p, q)
+	if total := one[string](t, db, `SELECT concat_ws(' ', total, longest) FROM ops.metric_days`); total != "2e+100 1e+100" {
+		t.Errorf("the day's total is %s", total)
+	}
+	size, any := Percentile(map[string]int64{Bucket(mostValue): 2}, 0.5)
+	if !any || math.IsInf(size, 0) || math.IsNaN(size) {
+		t.Errorf("%v", size)
+	}
+}
+
 func TestADayOfItsOwn(t *testing.T) {
 	s, db := open(t)
 	today := now()

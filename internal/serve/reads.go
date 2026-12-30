@@ -54,7 +54,7 @@ func read[I, O any](s *Server, api huma.API, id, path, summary string, find func
 			switch {
 			case err == nil:
 				return &answered[O]{found}, nil
-			case errors.Is(err, reads.ErrTooMany):
+			case errors.Is(err, reads.ErrTooMany), errors.Is(err, reads.ErrNoTime):
 				return nil, huma.Error422UnprocessableEntity(err.Error())
 			case errors.Is(err, reads.ErrTooSlow):
 				s.Log.Warn().Str("read", id).Msg("read_stopped")

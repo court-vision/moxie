@@ -355,7 +355,7 @@ func TestWhatIsAskedOfTheReads(t *testing.T) {
 			t.Errorf("%s: %d", wrong, w.Code)
 		}
 	}
-	for err, code := range map[error]int{nil: 200, reads.ErrTooMany: 422, reads.ErrTooSlow: 504, errors.New("no database"): 503} {
+	for err, code := range map[error]int{nil: 200, reads.ErrTooMany: 422, reads.ErrNoTime: 422, reads.ErrTooSlow: 504, errors.New("no database"): 503} {
 		d.err = err
 		if w := ask(s, "/v1/read/now", ``, "secret", false); w.Code != code || strings.Contains(w.Body.String(), "no database") {
 			t.Errorf("%v: %d %s", err, w.Code, w.Body)

@@ -59,12 +59,13 @@ func declared(ctx context.Context, tx pgx.Tx, found *contract.Now) (map[name]str
 	return units, err
 }
 
-const theLastHours = ` FROM ops.metric_points WHERE day >= ($1::timestamptz AT TIME ZONE 'UTC')::date AND at > $1 AND at <= $2`
+const theLastHours = `
+		FROM ops.metric_points WHERE day >= ($1::timestamptz AT TIME ZONE 'UTC')::date AND at > $1 AND at <= $2`
 
 func lately(ctx context.Context, tx pgx.Tx, units map[name]string, found *contract.Now) error {
-	rows, err := tx.Query(ctx, `
-		SELECT service, metric, percentile_cont(0.5) WITHIN GROUP (ORDER BY value), percentile_cont(0.95) WITHIN GROUP (ORDER BY value),
-		       max(value), max(at)`+theLastHours+` GROUP BY 1, 2 ORDER BY 1, 2`, found.Since, found.Until)
+	rows, err := tx.Query(ctx, `SELECT service, metric, `+percentile("0.5")+`, `+percentile("0.95")+`, max(size), max(at)`+
+		counted(`SELECT service, metric, at, stands_for, value AS size`+theLastHours, "service", "metric")+` GROUP BY 1, 2 ORDER BY 1, 2`,
+		found.Since, found.Until)
 	if err != nil {
 		return err
 	}

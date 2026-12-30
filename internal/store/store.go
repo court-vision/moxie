@@ -695,11 +695,17 @@ func dayOf(at time.Time) string { return at.UTC().Format(time.DateOnly) }
 
 func ptr[T any](v T) *T { return &v }
 
-// trimmed is the point as it is kept: a long text is cut, never refused. A sender that gets a no for one point would
+// mostValue is more than anything measures, and far from where their sum would no longer be a number.
+const mostValue = 1e100
+
+// trimmed is the point as it is kept: a long text is cut, never refused, and so is a value. A sender that gets a no for one point would
 // lose the whole batch with it.
 func trimmed(p contract.Point) contract.Point {
 	p.At = p.At.UTC()
 	p.StandsFor = max(1, p.StandsFor)
+	if p.Value != nil {
+		p.Value = ptr(min(max(*p.Value, -mostValue), mostValue))
+	}
 	p.Subject, p.Why = cut(p.Subject, maxLabel), cut(p.Why, maxWhy)
 	if len(p.Labels) > 0 {
 		names := make([]string, 0, len(p.Labels))

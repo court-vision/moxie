@@ -20,14 +20,10 @@ import (
 	"github.com/court-vision/moxie/internal/testdb"
 )
 
-// noon is today's, or yesterday's before noon: what happened an hour or two around it is all on one day.
-func noon() time.Time {
-	at := midnight(time.Now()).Add(12 * time.Hour)
-	if at.After(time.Now()) {
-		at = at.Add(-24 * time.Hour)
-	}
-	return at
-}
+// noon is the last one that is two hours ago: what happens in the two hours around it is all on one day, and has happened.
+func noon() time.Time { return theNoon }
+
+var theNoon = midnight(time.Now().Add(-14 * time.Hour)).Add(12 * time.Hour)
 
 func ready(t *testing.T) (*Reader, *store.Store, *pgxpool.Pool) {
 	t.Helper()
@@ -120,6 +116,10 @@ func TestTotalsOfAFewPoints(t *testing.T) {
 	if !of.First.Equal(noon()) || !of.Last.Equal(noon().Add(99*time.Minute)) || of.LastDay != dayOf(noon()) {
 		t.Errorf("when: %s", text(of))
 	}
+	if again := must[contract.Totals](t)(r.Totals(context.Background(), contract.AskTotals{
+		Which: day, By: apartBy("service", "subject"), Maps: []string{"calls", "parts", "calls"}})); again.Totals[0].Maps["calls"].Sums["espn"] != 90 {
+		t.Errorf("a map that is asked for twice: %s", text(again))
+	}
 	if maps := text(of.Maps); maps != `{"calls":{"points":90,"sums":{"espn":90}},"parts":{"points":90,"sums":{"app":90,"espn":225}},"wrong":{"points":90,"sums":{}}}` {
 		t.Errorf("maps: %s", maps)
 	}
@@ -146,6 +146,9 @@ func TestTotalsOfAFewPoints(t *testing.T) {
 	label := ask(contract.AskTotals{ByLabels: []string{"status", "none"}}, func(w *contract.Which) { w.Labels = map[string]string{"user": "3"} })
 	if len(label) != 2 || label[0].Labels["status"] != "200" || label[0].Labels["none"] != "" || label[0].OK+label[1].Failed != 14 {
 		t.Errorf("by a label, of one user: %s", text(label))
+	}
+	if one := ask(contract.AskTotals{Slice: math.MaxInt}, func(*contract.Which) {}); len(one) != 1 || one[0].OK != 90 || one[0].At.Unix() != 0 {
+		t.Errorf("in one long slice: %s", text(one))
 	}
 	slices := ask(contract.AskTotals{Slice: 1800}, func(w *contract.Which) { w.Subject = "GET /v1/teams" })
 	if len(slices) != 4 || !slices[1].At.Equal(noon().Add(30*time.Minute)) || slices[1].OK+slices[1].Failed != 30 || slices[3].OK != 9 {
@@ -245,6 +248,15 @@ func TestPointsThatAreGone(t *testing.T) {
 	if found.Read != contract.FromDays || found.Totals[0].OK != 3 || found.Totals[0].Failed != 1 || !found.Since.Equal(which.Since) {
 		t.Errorf("all of it: %s", text(found))
 	}
+	// The totals of a day are of all of it
+	which.Until = until(midnight(long).Add(9 * time.Hour))
+	if day := must[contract.Totals](t)(r.Totals(context.Background(), contract.AskTotals{Which: which})); day.Totals[0].OK != 3 || !day.Until.Equal(midnight(long).Add(24*time.Hour)) {
+		t.Errorf("a part of a day: %s", text(day))
+	}
+	if gone := must[contract.PointsKept](t)(r.Points(context.Background(), contract.AskPoints{Which: which, Limit: 5})); len(gone.Points) != 0 || gone.Since.After(gone.Until) {
+		t.Errorf("points that are all gone: %s", text(gone))
+	}
+	which.Until = until(noon().Add(time.Hour))
 	left := must[contract.Totals](t)(r.Totals(context.Background(), contract.AskTotals{Which: which, By: apartBy("outcome")}))
 	if left.Read != contract.FromPoints || len(left.Totals) != 1 || !left.Since.After(which.Since) {
 		t.Errorf("what is left of the points: %s", text(left))
@@ -284,6 +296,12 @@ func TestPoints(t *testing.T) {
 	if none := ask(contract.AskPoints{Limit: 100}, func(w *contract.Which) { w.Subject = "moxie" }); none == nil || len(none) != 0 {
 		t.Errorf("none is an empty list: %s", text(none))
 	}
+	slow := up("backend", contract.OK, 10*time.Minute)
+	*slow.Value = 900
+	take(t, s, "watcher", slow)
+	if each := ask(contract.AskPoints{Each: true, Order: contract.Slowest, Limit: 100}, nil); len(each) != 2 || *each[0].Value != 12 || *each[1].Value != 12 {
+		t.Errorf("the newest of each, the slowest first: %s", text(each))
+	}
 }
 
 // Days that seem to hold enough may not: a day's total counts what its points stand for.
@@ -301,6 +319,45 @@ func TestAShareOfThePoints(t *testing.T) {
 	totals := must[contract.Totals](t)(r.Totals(context.Background(), contract.AskTotals{Which: which}))
 	if totals.Totals[0].OK != 101 {
 		t.Errorf("%s", text(totals))
+	}
+}
+
+// A service that sends a share of its successes still sends every failure. The sizes are those of what happened, from the points as
+// from the daily totals.
+func TestTheSizesOfAShareOfThePoints(t *testing.T) {
+	r, s, _ := ready(t)
+	ctx, at := context.Background(), time.Now().UTC().Add(-time.Minute)
+	if _, err := s.Declare(ctx, contract.Metrics{Service: "backend", Metrics: []contract.Metric{{Name: "db.query", About: "A query."}}}); err != nil {
+		t.Fatal(err)
+	}
+	quick, slow := point("db.query", "", contract.OK, at, 10), point("db.query", "", contract.Failed, at, 1000)
+	quick.StandsFor, quick.Detail = 99, json.RawMessage(`{"parts": {"a": 2}}`)
+	take(t, s, "backend", quick, slow)
+	ask := contract.AskTotals{Which: contract.Which{Since: at.Add(-time.Hour), Until: until(at.Add(time.Second))}, Maps: []string{"parts"}}
+	of := must[contract.Totals](t)(r.Totals(ctx, ask)).Totals[0]
+	// 99 of 10 and one of 1,000, so the 99th of the hundred is 10 and the last is 1,000
+	if *of.Mean != 19.9 || *of.P50 != 10 || *of.P95 != 10 || math.Abs(*of.P99-19.9) > 1e-9 || of.Maps["parts"].Points != 99 || of.Maps["parts"].Sums["a"] != 198 {
+		t.Errorf("from the points: %s", text(of))
+	}
+	ask.Which.Since = at.Add(-60 * 24 * time.Hour)
+	if days := must[contract.Totals](t)(r.Totals(ctx, ask)); days.Read != contract.FromDays || !near(days.Totals[0].Mean, 19.9) || !near(days.Totals[0].P95, 10) || !near(days.Totals[0].P99, 19.9) {
+		t.Errorf("from the days: %s", text(days))
+	}
+	if now := must[contract.Now](t)(r.Now(ctx)).Metrics[0]; now.OK != 99 || *now.P50 != 10 || *now.P95 != 10 || *now.Longest != 1000 {
+		t.Errorf("lately: %s", text(now))
+	}
+}
+
+func TestAWindowWithNoTimeInIt(t *testing.T) {
+	r, _, _ := ready(t)
+	for _, end := range []time.Time{noon(), noon().Add(-time.Hour)} {
+		which := contract.Which{Since: noon(), Until: &end}
+		if _, err := r.Totals(context.Background(), contract.AskTotals{Which: which}); !errors.Is(err, ErrNoTime) {
+			t.Errorf("totals: %v", err)
+		}
+		if _, err := r.Points(context.Background(), contract.AskPoints{Which: which, Limit: 1}); !errors.Is(err, ErrNoTime) {
+			t.Errorf("points: %v", err)
+		}
 	}
 }
 

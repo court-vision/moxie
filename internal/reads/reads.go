@@ -23,7 +23,8 @@ import (
 )
 
 const (
-	// atMost is how many points are read for a window that is longer than a day.
+	// atMost is how many points are read for a window that is longer than a day. Its last day is read whole all the same, as a window
+	// of that one day would be.
 	atMost = 10_000
 	// aDay has an hour to spare, for one that isn't quite now.
 	aDay       = 25 * time.Hour
@@ -36,6 +37,9 @@ var ErrTooSlow = errors.New("that was too much to read at once, so it was stoppe
 
 // ErrTooMany says that an answer would be too long.
 var ErrTooMany = fmt.Errorf("that is more than %d different ones: ask for fewer", mostTotals)
+
+// ErrNoTime says that the window is none.
+var ErrNoTime = errors.New("until has to be later than since")
 
 type Reader struct {
 	pool *pgxpool.Pool
@@ -144,9 +148,13 @@ func (q *query) from(w contract.Which, at []place, order string) string {
 
 // Points answers with the points themselves. The newest are looked for from the last day back, and no further than is needed.
 func (r *Reader) Points(ctx context.Context, ask contract.AskPoints) (contract.PointsKept, error) {
-	ask.Which = r.kept(r.ends(ask.Which))
+	which, err := r.ends(ask.Which)
+	if err != nil {
+		return contract.PointsKept{}, err
+	}
+	ask.Which = r.kept(which)
 	found := contract.PointsKept{Since: ask.Since, Until: *ask.Until}
-	err := r.snapshot(ctx, func(tx pgx.Tx) error {
+	err = r.snapshot(ctx, func(tx pgx.Tx) error {
 		all, err := places(ctx, tx, ask.Which)
 		if err != nil {
 			return err
@@ -206,12 +214,12 @@ func (r *Reader) points(ctx context.Context, tx pgx.Tx, ask contract.AskPoints, 
 	if ask.Order == contract.Slowest {
 		order = "value DESC NULLS LAST, at DESC"
 	}
-	limit := ask.Limit
+	first, limit := order, ask.Limit // of a day of a subject
 	if ask.Each {
-		limit, one = 1, "DISTINCT ON (there.service, there.metric, there.subject) "
+		first, limit, one = "at DESC, id", 1, "DISTINCT ON (there.service, there.metric, there.subject) "
 	}
 	var q query
-	from := q.from(ask.Which, there, fmt.Sprintf("ORDER BY %s LIMIT %d", order, limit))
+	from := q.from(ask.Which, there, fmt.Sprintf("ORDER BY %s LIMIT %d", first, limit))
 	sql := `SELECT ` + one + `id, at, there.service, there.metric, there.subject, outcome, value, stands_for, labels, coalesce(why, '') AS why, detail` + from
 	if ask.Each {
 		sql = `SELECT * FROM (` + sql + ` ORDER BY there.service, there.metric, there.subject, at DESC) AS each`
@@ -224,18 +232,24 @@ func (r *Reader) points(ctx context.Context, tx pgx.Tx, ask contract.AskPoints, 
 }
 
 // ends says up to when, if the question doesn't.
-func (r *Reader) ends(w contract.Which) contract.Which {
+func (r *Reader) ends(w contract.Which) (contract.Which, error) {
 	if w.Until == nil {
 		now := r.now()
 		w.Until = &now
 	}
-	return w
+	if !w.Since.Before(*w.Until) {
+		return w, ErrNoTime
+	}
+	return w, nil
 }
 
-// kept leaves out the days whose points are gone.
+// kept leaves out the days whose points are gone, which can be all of them.
 func (r *Reader) kept(w contract.Which) contract.Which {
 	if first := midnight(r.now().Add(-store.Kept)); w.Since.Before(first) {
 		w.Since = first
+		if first.After(*w.Until) {
+			w.Since = *w.Until
+		}
 	}
 	return w
 }
