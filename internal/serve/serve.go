@@ -52,6 +52,7 @@ type Jobs interface {
 type Server struct {
 	Store  Store
 	Jobs   Jobs
+	Reads  Reads
 	Outage *Outage
 	// Changed is called when an alert opened or closed.
 	Changed func()
@@ -75,7 +76,7 @@ type (
 func (s *Server) API(mux *http.ServeMux) huma.API {
 	huma.DefaultArrayNullable = false
 	cfg := huma.DefaultConfig("metrics proxy", "1")
-	cfg.Info.Description = "Takes what every service measures, keeps it, and says when something is wrong."
+	cfg.Info.Description = "Takes what every service measures, keeps it, answers what it holds, and says when something is wrong."
 	cfg.CreateHooks = nil // no $schema in the answers
 	cfg.DocsPath, cfg.OpenAPIPath, cfg.SchemasPath = "", "", ""
 	// A newer sender may say more than this build knows of
@@ -100,6 +101,7 @@ func (s *Server) API(mux *http.ServeMux) huma.API {
 		OperationID: "run_job", Method: http.MethodPost, Path: "/v1/jobs/{job}",
 		Summary: "This job is due. It has run once this answers.",
 	}, s.job)
+	s.reads(api)
 	return api
 }
 

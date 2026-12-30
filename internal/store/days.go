@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,6 +25,39 @@ func Bucket(value float64) string {
 		return "0"
 	}
 	return "b" + strconv.Itoa(int(math.Floor(math.Log2(value)*Steps)))
+}
+
+// Percentile is the value that such a share of them are at or under, as a histogram tells it, which takes a value for the middle of its
+// bucket. Between two values it goes that far from the one to the other, as Postgres' percentile_cont does with the points. False
+// when there are none.
+func Percentile(buckets map[string]int64, share float64) (float64, bool) {
+	type sized struct {
+		size  float64
+		until int64 // how many are at or under it
+	}
+	var all []sized
+	for name, n := range buckets {
+		size := 0.0
+		if b, err := strconv.Atoi(strings.TrimPrefix(name, "b")); err == nil && name != "0" {
+			size = math.Exp2((float64(b) + 0.5) / Steps)
+		}
+		all = append(all, sized{size, n})
+	}
+	slices.SortFunc(all, func(a, b sized) int { return cmp.Compare(a.size, b.size) })
+	var many int64
+	for i := range all {
+		many += all[i].until
+		all[i].until = many
+	}
+	if many == 0 {
+		return 0, false
+	}
+	at := func(nth float64) float64 {
+		return all[slices.IndexFunc(all, func(s sized) bool { return float64(s.until) > nth })].size
+	}
+	place := share * float64(many-1)
+	under, over := at(math.Floor(place)), at(math.Ceil(place))
+	return under + (over-under)*(place-math.Floor(place)), true
 }
 
 type dayKey struct{ day, metric, subject string }

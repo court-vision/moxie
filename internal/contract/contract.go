@@ -73,7 +73,7 @@ type Point struct {
 	StandsFor int               `json:"stands_for,omitempty" minimum:"1" maximum:"1000000" doc:"How many it counts for, when the sender was asked to send only a share. 1 when it is left out."`
 	Labels    map[string]string `json:"labels,omitempty" doc:"What else to tell points apart by. Ids and small sets, never a name or an address."`
 	Why       string            `json:"why,omitempty" doc:"Why it was refused or failed, in a line."`
-	Detail    json.RawMessage   `json:"detail,omitempty" doc:"Anything that helps to look into it. It is kept as it came, and nothing here reads it."`
+	Detail    json.RawMessage   `json:"detail,omitempty" doc:"Anything that helps to look into it. It is kept as it came. Nothing here goes by it. Whoever reads the totals can have an entry that is a map of numbers added up, by its name."`
 }
 
 // Points is a batch of them, from one service.
