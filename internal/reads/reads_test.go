@@ -234,6 +234,99 @@ func TestMorePointsThanMayBeRead(t *testing.T) {
 	}
 }
 
+// A cold disk can make five seconds of a few points. The daily totals are still there then, for a window that is told in days.
+func TestPointsThatTakeTooLong(t *testing.T) {
+	r, s, owner := ready(t)
+	ctx := context.Background()
+	take(t, s, "clock", point("job.run", "live-stats", contract.OK, noon(), 5), point("job.run", "live-stats", contract.Failed, noon(), 7))
+	if _, err := r.pool.Exec(ctx, `SET statement_timeout = 300`); err != nil {
+		t.Fatal(err)
+	}
+	busy := must[pgx.Tx](t)(owner.Begin(ctx))
+	defer func() { _ = busy.Rollback(ctx) }()
+	if _, err := busy.Exec(ctx, `LOCK TABLE ops.metric_points IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(since time.Time, ask contract.AskTotals) (contract.Totals, error) {
+		ask.Which.Metrics, ask.Which.Since, ask.Which.Until = []string{"job.run"}, since, until(midnight(noon()).Add(24*time.Hour))
+		return r.Totals(ctx, ask)
+	}
+
+	week := noon().Add(-6 * 24 * time.Hour)
+	found, err := ask(week, contract.AskTotals{By: apartBy("subject"), Slice: 3600, Maps: []string{"parts"}})
+	if err != nil || found.Read != contract.FromDays || !found.Since.Equal(midnight(week)) || found.Slice != oneDay ||
+		len(found.Totals) != 1 || found.Totals[0].OK != 1 || found.Totals[0].Failed != 1 || *found.Totals[0].Longest != 7 {
+		t.Errorf("the daily totals instead: %s, %v", text(found), err)
+	}
+	if found, err := ask(week, contract.AskTotals{By: apartBy("why")}); !errors.Is(err, ErrTooSlow) {
+		t.Errorf("the totals don't know why: %s, %v", text(found), err)
+	}
+	if found, err := ask(noon().Add(-time.Hour), contract.AskTotals{}); !errors.Is(err, ErrTooSlow) {
+		t.Errorf("whole days for a question about hours: %s, %v", text(found), err)
+	}
+}
+
+// How the disk is read is for one question: the newest points come out of the index, whatever was asked before.
+func TestReadingInBlocksIsForOneQuestion(t *testing.T) {
+	r, s, _ := ready(t)
+	ctx := context.Background()
+	take(t, s, "backend", requests()...)
+	now := func(q interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	}) string {
+		var by, at string
+		if err := q.QueryRow(ctx, `SELECT current_setting('enable_indexscan'), current_setting('effective_io_concurrency')`).Scan(&by, &at); err != nil {
+			t.Fatal(err)
+		}
+		return by + " " + at
+	}
+	before := now(r.pool)
+	err := r.snapshot(ctx, func(tx pgx.Tx) error {
+		err := readInBlocks(ctx, tx)
+		if set := now(tx); set != "off 16" {
+			t.Errorf("set to %s", set)
+		}
+		return err
+	})
+	if err != nil || now(r.pool) != before {
+		t.Errorf("it stayed: %s, %v", now(r.pool), err)
+	}
+}
+
+// A few among many are looked for in another way than the newest of all.
+func TestTheNewestOfAFewAmongMany(t *testing.T) {
+	r, s, _ := ready(t)
+	var all []contract.Point
+	for i := range 60 {
+		for _, subject := range []string{"GET /v1/a", "GET /v1/b"} {
+			p := point("api.request", subject, contract.OK, noon().Add(time.Duration(i)*time.Minute), float64(i))
+			if subject == "GET /v1/a" && i%20 == 10 || subject == "GET /v1/b" && i == 45 {
+				p.Outcome, p.Labels = contract.Failed, map[string]string{"status": "502"}
+			}
+			all = append(all, p)
+		}
+	}
+	take(t, s, "backend", all...)
+	which := contract.Which{Metrics: []string{"api.request"}, Since: noon().Add(-48 * time.Hour), Until: until(noon().Add(2 * time.Hour))}
+	ask := func(also contract.Which, limit int) (got []string) {
+		t.Helper()
+		of := which
+		of.Outcomes, of.Labels = also.Outcomes, also.Labels
+		for _, p := range must[contract.PointsKept](t)(r.Points(context.Background(), contract.AskPoints{Which: of, Limit: limit})).Points {
+			got = append(got, fmt.Sprintf("%s %v %s", p.Subject[8:], *p.Value, p.Outcome))
+		}
+		return got
+	}
+	for name, also := range map[string]contract.Which{"by outcome": {Outcomes: []contract.Outcome{contract.Failed}}, "by label": {Labels: map[string]string{"status": "502"}}} {
+		if got := ask(also, 3); !slices.Equal(got, []string{"a 50 failed", "b 45 failed", "a 30 failed"}) {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if got := ask(contract.Which{Outcomes: []contract.Outcome{contract.OK}}, 2); len(got) != 2 || got[0][2:] != "59 ok" || got[1][2:] != "59 ok" {
+		t.Errorf("the usual ones: %v", got)
+	}
+}
+
 func TestPointsThatAreGone(t *testing.T) {
 	r, s, owner := ready(t)
 	take(t, s, "backend", point("espn.move", "add", contract.Failed, noon(), 5))

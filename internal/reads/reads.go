@@ -24,12 +24,15 @@ import (
 
 const (
 	// atMost is how many points are read for a window that is longer than a day. Its last day is read whole all the same, as a window
-	// of that one day would be.
-	atMost = 10_000
+	// of that one day would be. From a disk that nobody read these days from lately, so many take some four seconds.
+	atMost = 5_000
 	// aDay has an hour to spare, for one that isn't quite now.
 	aDay       = 25 * time.Hour
 	mostTotals = 5_000
 	cutOff     = 5 * time.Second // for each query
+	// atOnce is how many pieces of the disk are asked for at the same time. One after the other, days that nobody read lately come in
+	// at some 150 points a second. Many more than this would take the disk from everybody else.
+	atOnce = 16
 )
 
 // ErrTooSlow says that a read was stopped.
@@ -117,15 +120,41 @@ func (q *query) arg(v any) string {
 	return "$" + strconv.Itoa(len(q.args))
 }
 
-// from is the points at those places, as `point`. They are looked up one place after the other, which is what OFFSET 0 is for:
-// asked for all the days and all the subjects at once, Postgres would read a busy subject on every day because it failed on one.
-func (q *query) from(w contract.Which, at []place, order string) string {
+// readInBlocks has the queries after it, in this snapshot, read the disk in the order it lies in and ahead of themselves. It is for the ones
+// that need every point at their places. The way of an index, which Postgres likes better as it knows nothing of the disk, fetches one
+// point, waits for it, and then fetches the next.
+func readInBlocks(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT set_config('enable_indexscan', 'off', true), set_config('effective_io_concurrency', $1, true)`, strconv.Itoa(atOnce))
+	return err
+}
+
+// from is the points at those places, as `point`. A lookup is for a day of a metric, and only for the subjects that the day has a place
+// for: asked for all the days and all the subjects at once, Postgres would read a busy subject on every day because it failed on one.
+// OFFSET 0 is what keeps the lookups apart.
+func (q *query) from(w contract.Which, at []place) string {
+	return `
+		FROM (SELECT day, service, metric, array_agg(subject) AS subjects` + q.there(at) + ` GROUP BY day, service, metric) AS there` +
+		q.lookup(w, "p.subject = ANY (there.subjects)", "OFFSET 0")
+}
+
+// first is as many points as that of each place by itself, as `point`: with the newest first they come right out of the index.
+func (q *query) first(w contract.Which, at []place, order string, limit int) string {
+	return q.there(at) + q.lookup(w, "p.subject = there.subject", fmt.Sprintf("ORDER BY %s LIMIT %d", order, limit))
+}
+
+func (q *query) there(at []place) string {
 	var on []time.Time
 	var services, metrics, subjects []string
 	for _, p := range at {
 		on, services = append(on, p.Day), append(services, p.Service)
 		metrics, subjects = append(metrics, p.Metric), append(subjects, p.Subject)
 	}
+	return fmt.Sprintf(`
+		FROM unnest(%s::date[], %s::text[], %s::text[], %s::text[]) AS there (day, service, metric, subject)`,
+		q.arg(on), q.arg(services), q.arg(metrics), q.arg(subjects))
+}
+
+func (q *query) lookup(w contract.Which, subject, end string) string {
 	also := ""
 	if len(w.Outcomes) > 0 {
 		also += " AND outcome = ANY (" + q.arg(words(w.Outcomes)) + "::text[])"
@@ -133,17 +162,13 @@ func (q *query) from(w contract.Which, at []place, order string) string {
 	if len(w.Labels) > 0 {
 		also += " AND labels @> " + q.arg(w.Labels) + "::jsonb"
 	}
-	if order == "" {
-		order = "OFFSET 0"
-	}
 	return fmt.Sprintf(`
-		FROM unnest(%s::date[], %s::text[], %s::text[], %s::text[]) AS there (day, service, metric, subject)
 		CROSS JOIN LATERAL (
-			SELECT id, at, outcome, value, stands_for, labels, why, detail FROM ops.metric_points AS p
-			WHERE p.day = there.day AND p.service = there.service AND p.metric = there.metric AND p.subject = there.subject
+			SELECT id, at, p.subject, outcome, value, stands_for, labels, why, detail FROM ops.metric_points AS p
+			WHERE p.day = there.day AND p.service = there.service AND p.metric = there.metric AND %s
 			  AND at >= %s AND at < %s%s
 			%s
-		) AS point`, q.arg(on), q.arg(services), q.arg(metrics), q.arg(subjects), q.arg(w.Since), q.arg(*w.Until), also, order)
+		) AS point`, subject, q.arg(w.Since), q.arg(*w.Until), also, end)
 }
 
 // Points answers with the points themselves. The newest are looked for from the last day back, and no further than is needed.
@@ -164,13 +189,20 @@ func (r *Reader) Points(ctx context.Context, ask contract.AskPoints) (contract.P
 			enough = 0
 		}
 		there := newest(ask.Which, all, enough)
-		if found.Points, err = r.points(ctx, tx, ask, there); err != nil {
+		// Said once: a second look is for more days of what the first one found too little of
+		inBlocks := !ask.Each && (ask.Order == contract.Slowest || rare(ask.Which, there))
+		if inBlocks {
+			if err := readInBlocks(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if found.Points, err = r.points(ctx, tx, ask, there, inBlocks); err != nil {
 			return err
 		}
 		if more := newest(ask.Which, all, 0); len(found.Points) < ask.Limit && len(more) > len(there) {
 			// The totals count what the points stand for, and know no label: days that seem to hold enough may not
 			there = more
-			if found.Points, err = r.points(ctx, tx, ask, there); err != nil {
+			if found.Points, err = r.points(ctx, tx, ask, there, inBlocks); err != nil {
 				return err
 			}
 		}
@@ -209,26 +241,39 @@ func newest(w contract.Which, all []place, enough int64) []place {
 	return all
 }
 
-func (r *Reader) points(ctx context.Context, tx pgx.Tx, ask contract.AskPoints, there []place) ([]contract.Kept, error) {
-	order, one := "at DESC, id", ""
+func (r *Reader) points(ctx context.Context, tx pgx.Tx, ask contract.AskPoints, there []place, all bool) ([]contract.Kept, error) {
+	const newest = "at DESC, id"
+	order := newest
 	if ask.Order == contract.Slowest {
 		order = "value DESC NULLS LAST, at DESC"
 	}
-	first, limit := order, ask.Limit // of a day of a subject
-	if ask.Each {
-		first, limit, one = "at DESC, id", 1, "DISTINCT ON (there.service, there.metric, there.subject) "
-	}
+	last := fmt.Sprintf(" ORDER BY %s LIMIT %d", order, ask.Limit)
+	const kept = "id, at, there.service, there.metric, point.subject, outcome, value, stands_for, labels, coalesce(why, '') AS why, detail"
 	var q query
-	from := q.from(ask.Which, there, fmt.Sprintf("ORDER BY %s LIMIT %d", first, limit))
-	sql := `SELECT ` + one + `id, at, there.service, there.metric, there.subject, outcome, value, stands_for, labels, coalesce(why, '') AS why, detail` + from
-	if ask.Each {
-		sql = `SELECT * FROM (` + sql + ` ORDER BY there.service, there.metric, there.subject, at DESC) AS each`
+	var sql string
+	switch {
+	case ask.Each:
+		const each = "there.service, there.metric, point.subject"
+		sql = "SELECT * FROM (SELECT DISTINCT ON (" + each + ") " + kept + q.first(ask.Which, there, newest, 1) + " ORDER BY " + each + ", at DESC) AS each"
+	case all:
+		sql = "SELECT " + kept + q.from(ask.Which, there)
+	default:
+		sql = "SELECT " + kept + q.first(ask.Which, there, order, ask.Limit)
 	}
-	rows, err := tx.Query(ctx, sql+fmt.Sprintf(` ORDER BY %s LIMIT %d`, order, ask.Limit), q.args...)
+	rows, err := tx.Query(ctx, sql+last, q.args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.AppendRows([]contract.Kept{}, rows, pgx.RowToStructByPos[contract.Kept])
+}
+
+// rare says that most of the points at those places aren't asked for, so that even the newest few take a look at a lot of them.
+func rare(w contract.Which, at []place) bool {
+	var points, wanted int64
+	for _, p := range at {
+		points, wanted = points+p.Points, wanted+p.Wanted
+	}
+	return len(w.Labels) > 0 || wanted*10 < points
 }
 
 // ends says up to when, if the question doesn't.

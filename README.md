@@ -78,9 +78,14 @@ nobody else has to know the tables:
 They take no query of anybody's own and know no other table: a question about people, games or money goes to whoever keeps those.
 
 A month of points is hundreds of megabytes, on a database that others need. So these reads share one connection, a query stops after
-five seconds, and more than a day is read point by point only if that is 10,000 points at most. Else the answer comes from the daily
+five seconds, and more than a day is read point by point only if that is 5,000 points at most. Else the answer comes from the daily
 totals, and says so (`read`), or, for what the totals don't know, from as many of the last days as may be read (`since`), the last
-of which is always read whole.
+of which is always read whole. If five seconds weren't enough for so few, the daily totals answer too, for more than a day; what they
+don't know is a 504 then.
+
+What counts is the disk: the points of a metric lie all over their day, and a day that nobody looked at lately isn't in memory. So a
+read that needs every point asks for 16 pieces of the disk at a time, in the order they lie in. One by one, 700 points took the
+five seconds on production (2026-12-30).
 
 A point counts for as many as it stands for, in the sizes too.
 
