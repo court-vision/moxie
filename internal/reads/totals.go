@@ -33,8 +33,9 @@ func daily(ask contract.AskTotals) bool {
 		!apart(ask, contract.ByOutcome) && !apart(ask, contract.ByWhy) && len(ask.ByLabels) == 0
 }
 
-// Totals answers from the points where they are all still here and few enough to read. Where they aren't, or a window of days took too
-// long after all, it answers from the daily totals, or, if those can't tell, from the points of as many of the last days as may be read.
+// Totals answers from the points where they are all still here and few enough to read. Where they aren't it answers from the daily
+// totals, or, if those can't tell, from the points of as many of the last days as may be read. Points that are few enough and take too
+// long all the same are ErrTooSlow, but for a window of days that the daily totals can answer.
 func (r *Reader) Totals(ctx context.Context, ask contract.AskTotals) (contract.Totals, error) {
 	which, err := r.ends(ask.Which)
 	if err != nil {
@@ -163,7 +164,7 @@ func percentile(share string) string {
 }
 
 func fromPoints(ctx context.Context, tx pgx.Tx, ask contract.AskTotals, at []place) ([]contract.Total, error) {
-	if err := inBlocks(ctx, tx); err != nil {
+	if err := readInBlocks(ctx, tx); err != nil {
 		return nil, err
 	}
 	var q query

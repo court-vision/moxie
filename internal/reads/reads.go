@@ -120,10 +120,10 @@ func (q *query) arg(v any) string {
 	return "$" + strconv.Itoa(len(q.args))
 }
 
-// inBlocks has the queries after it, in this snapshot, read the disk in the order it lies in and ahead of themselves. It is for the ones
+// readInBlocks has the queries after it, in this snapshot, read the disk in the order it lies in and ahead of themselves. It is for the ones
 // that need every point at their places. The way of an index, which Postgres likes better as it knows nothing of the disk, fetches one
 // point, waits for it, and then fetches the next.
-func inBlocks(ctx context.Context, tx pgx.Tx) error {
+func readInBlocks(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, `SELECT set_config('enable_indexscan', 'off', true), set_config('effective_io_concurrency', $1, true)`, strconv.Itoa(atOnce))
 	return err
 }
@@ -189,13 +189,20 @@ func (r *Reader) Points(ctx context.Context, ask contract.AskPoints) (contract.P
 			enough = 0
 		}
 		there := newest(ask.Which, all, enough)
-		if found.Points, err = r.points(ctx, tx, ask, there); err != nil {
+		// Said once: a second look is for more days of what the first one found too little of
+		inBlocks := !ask.Each && (ask.Order == contract.Slowest || rare(ask.Which, there))
+		if inBlocks {
+			if err := readInBlocks(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if found.Points, err = r.points(ctx, tx, ask, there, inBlocks); err != nil {
 			return err
 		}
 		if more := newest(ask.Which, all, 0); len(found.Points) < ask.Limit && len(more) > len(there) {
 			// The totals count what the points stand for, and know no label: days that seem to hold enough may not
 			there = more
-			if found.Points, err = r.points(ctx, tx, ask, there); err != nil {
+			if found.Points, err = r.points(ctx, tx, ask, there, inBlocks); err != nil {
 				return err
 			}
 		}
@@ -234,7 +241,7 @@ func newest(w contract.Which, all []place, enough int64) []place {
 	return all
 }
 
-func (r *Reader) points(ctx context.Context, tx pgx.Tx, ask contract.AskPoints, there []place) ([]contract.Kept, error) {
+func (r *Reader) points(ctx context.Context, tx pgx.Tx, ask contract.AskPoints, there []place, all bool) ([]contract.Kept, error) {
 	const newest = "at DESC, id"
 	order := newest
 	if ask.Order == contract.Slowest {
@@ -248,10 +255,7 @@ func (r *Reader) points(ctx context.Context, tx pgx.Tx, ask contract.AskPoints, 
 	case ask.Each:
 		const each = "there.service, there.metric, point.subject"
 		sql = "SELECT * FROM (SELECT DISTINCT ON (" + each + ") " + kept + q.first(ask.Which, there, newest, 1) + " ORDER BY " + each + ", at DESC) AS each"
-	case ask.Order == contract.Slowest || rare(ask.Which, there):
-		if err := inBlocks(ctx, tx); err != nil {
-			return nil, err
-		}
+	case all:
 		sql = "SELECT " + kept + q.from(ask.Which, there)
 	default:
 		sql = "SELECT " + kept + q.first(ask.Which, there, order, ask.Limit)

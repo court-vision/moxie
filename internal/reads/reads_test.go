@@ -282,7 +282,7 @@ func TestReadingInBlocksIsForOneQuestion(t *testing.T) {
 	}
 	before := now(r.pool)
 	err := r.snapshot(ctx, func(tx pgx.Tx) error {
-		err := inBlocks(ctx, tx)
+		err := readInBlocks(ctx, tx)
 		if set := now(tx); set != "off 16" {
 			t.Errorf("set to %s", set)
 		}
