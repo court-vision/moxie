@@ -79,7 +79,10 @@ They take no query of anybody's own and know no other table: a question about pe
 
 A month of points is hundreds of megabytes, on a database that others need. So these reads share one connection, a query stops after
 five seconds, and more than a day is read point by point only if that is 10,000 points at most. Else the answer comes from the daily
-totals, and says so (`read`), or, for what the totals don't know, from as many of the last days as may be read (`since`).
+totals, and says so (`read`), or, for what the totals don't know, from as many of the last days as may be read (`since`), the last
+of which is always read whole.
+
+A point counts for as many as it stands for, in the sizes too.
 
 A 503 means hold on to it and send it again. A 4xx means that the same thing would only be refused again, but for a 401:
 that may be a token that is being changed.
