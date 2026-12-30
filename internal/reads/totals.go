@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -32,8 +33,8 @@ func daily(ask contract.AskTotals) bool {
 		!apart(ask, contract.ByOutcome) && !apart(ask, contract.ByWhy) && len(ask.ByLabels) == 0
 }
 
-// Totals answers from the points where they are all still here and few enough to read. Where they aren't it answers from the daily
-// totals, or, if those can't tell, from the points of as many of the last days as may be read.
+// Totals answers from the points where they are all still here and few enough to read. Where they aren't, or a window of days took too
+// long after all, it answers from the daily totals, or, if those can't tell, from the points of as many of the last days as may be read.
 func (r *Reader) Totals(ctx context.Context, ask contract.AskTotals) (contract.Totals, error) {
 	which, err := r.ends(ask.Which)
 	if err != nil {
@@ -50,10 +51,7 @@ func (r *Reader) Totals(ctx context.Context, ask contract.AskTotals) (contract.T
 		}
 		there := newest(kept, all, 0)
 		if (len(there) < len(all) || kept.Since != ask.Since) && daily(ask) {
-			found.Read, found.Since, found.Until = contract.FromDays, midnight(ask.Since), r.wholeDays(*ask.Until)
-			found.Slice = (ask.Slice + oneDay - 1) / oneDay * oneDay
-			ask.Slice = found.Slice
-			found.Totals, err = fromDays(ctx, tx, ask)
+			found, err = r.byDay(ctx, tx, ask)
 			return err
 		}
 		if len(there) < len(all) {
@@ -62,7 +60,20 @@ func (r *Reader) Totals(ctx context.Context, ask contract.AskTotals) (contract.T
 		found.Totals, err = fromPoints(ctx, tx, ask, there)
 		return err
 	})
+	if errors.Is(err, ErrTooSlow) && found.Read == contract.FromPoints && daily(ask) && ask.Until.Sub(ask.Since) > aDay {
+		err = r.snapshot(ctx, func(tx pgx.Tx) (err error) {
+			found, err = r.byDay(ctx, tx, ask)
+			return err
+		})
+	}
 	return found, err
+}
+
+// byDay answers from the daily totals: whole days.
+func (r *Reader) byDay(ctx context.Context, tx pgx.Tx, ask contract.AskTotals) (contract.Totals, error) {
+	ask.Slice = (ask.Slice + oneDay - 1) / oneDay * oneDay
+	totals, err := fromDays(ctx, tx, ask)
+	return contract.Totals{Since: midnight(ask.Since), Until: r.wholeDays(*ask.Until), Slice: ask.Slice, Read: contract.FromDays, Totals: totals}, err
 }
 
 // wholeDays is up to when the daily totals say how it went, for a question that ends at that time: they know of no part of a day.
@@ -95,7 +106,7 @@ func columns(ask contract.AskTotals, q *query) (sql []string, into func(*row) []
 		add("there.metric", func(r *row) any { return &r.Metric })
 	}
 	if apart(ask, contract.BySubject) {
-		add("there.subject", func(r *row) any { return &r.Subject })
+		add("point.subject", func(r *row) any { return &r.Subject })
 	}
 	if apart(ask, contract.ByOutcome) {
 		add("outcome", func(r *row) any { return &r.Outcome })
@@ -152,6 +163,9 @@ func percentile(share string) string {
 }
 
 func fromPoints(ctx context.Context, tx pgx.Tx, ask contract.AskTotals, at []place) ([]contract.Total, error) {
+	if err := inBlocks(ctx, tx); err != nil {
+		return nil, err
+	}
 	var q query
 	by, into := columns(ask, &q)
 	size := "value"
@@ -178,7 +192,7 @@ func fromPoints(ctx context.Context, tx pgx.Tx, ask contract.AskTotals, at []pla
 		by[i] += " AS " + names[i]
 	}
 	sql := "SELECT " + strings.Join(slices.Concat(names, numbers), ", ") +
-		counted("SELECT "+strings.Join(slices.Concat(by, of), ", ")+q.from(ask.Which, at, ""), names...)
+		counted("SELECT "+strings.Join(slices.Concat(by, of), ", ")+q.from(ask.Which, at), names...)
 	sql += grouped(len(by)) + fmt.Sprintf(" LIMIT %d", mostTotals+1)
 	rows, err := tx.Query(ctx, sql, q.args...)
 	if err != nil {
@@ -229,7 +243,7 @@ func addMaps(ctx context.Context, tx pgx.Tx, ask contract.AskTotals, at []place,
 	var q query
 	by, into := columns(ask, &q)
 	names := q.arg(ask.Maps)
-	from := q.from(ask.Which, at, "")
+	from := q.from(ask.Which, at)
 	sql := "SELECT " + strings.Join(append(by, "map.name", "entry.key", "sum("+number("entry.value")+" * stands_for)"), ", ") + from + `
 		CROSS JOIN LATERAL unnest(` + names + `::text[]) AS map (name)
 		CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(detail -> map.name) = 'object' THEN detail -> map.name END) AS entry
