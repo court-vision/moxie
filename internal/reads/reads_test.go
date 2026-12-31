@@ -274,16 +274,16 @@ func TestReadingInBlocksIsForOneQuestion(t *testing.T) {
 	now := func(q interface {
 		QueryRow(context.Context, string, ...any) pgx.Row
 	}) string {
-		var by, at string
-		if err := q.QueryRow(ctx, `SELECT current_setting('enable_indexscan'), current_setting('effective_io_concurrency')`).Scan(&by, &at); err != nil {
+		var by string
+		if err := q.QueryRow(ctx, `SELECT current_setting('enable_indexscan')`).Scan(&by); err != nil {
 			t.Fatal(err)
 		}
-		return by + " " + at
+		return by
 	}
 	before := now(r.pool)
 	err := r.snapshot(ctx, func(tx pgx.Tx) error {
 		err := readInBlocks(ctx, tx)
-		if set := now(tx); set != "off 16" {
+		if set := now(tx); set != "off" {
 			t.Errorf("set to %s", set)
 		}
 		return err
@@ -350,9 +350,105 @@ func TestPointsThatAreGone(t *testing.T) {
 		t.Errorf("points that are all gone: %s", text(gone))
 	}
 	which.Until = until(noon().Add(time.Hour))
-	left := must[contract.Totals](t)(r.Totals(context.Background(), contract.AskTotals{Which: which, By: apartBy("outcome")}))
+	// The day's totals also know how many went which way, and on which day last, but not how big those were
+	ways := must[contract.Totals](t)(r.Totals(context.Background(), contract.AskTotals{Which: which, By: apartBy("subject", "outcome")}))
+	if ways.Read != contract.FromDays || len(ways.Totals) != 2 {
+		t.Fatalf("each way it went: %s", text(ways))
+	}
+	if ok := ways.Totals[0]; ok.Outcome != contract.OK || ok.Subject != "add" || ok.OK != 3 || ok.Failed != 0 || ok.LastDay != dayOf(long) || ok.P50 != nil || ok.Longest != nil {
+		t.Errorf("when it went well: %s", text(ok))
+	}
+	if failed := ways.Totals[1]; failed.Outcome != contract.Failed || failed.Failed != 1 || failed.OK != 0 || failed.LastDay != dayOf(noon()) {
+		t.Errorf("when it failed: %s", text(failed))
+	}
+	which.Outcomes = []contract.Outcome{contract.Refused, contract.Failed}
+	if wrong := must[contract.Totals](t)(r.Totals(context.Background(), contract.AskTotals{Which: which})); len(wrong.Totals) != 1 || wrong.Totals[0].OK != 0 || wrong.Totals[0].Failed != 1 {
+		t.Errorf("only what went wrong: %s", text(wrong))
+	}
+	// Why it went wrong is only in the points
+	left := must[contract.Totals](t)(r.Totals(context.Background(), contract.AskTotals{Which: which, By: apartBy("why")}))
 	if left.Read != contract.FromPoints || len(left.Totals) != 1 || !left.Since.After(which.Since) {
 		t.Errorf("what is left of the points: %s", text(left))
+	}
+}
+
+// Whole days are answered from the daily totals at once, where there is more than a little to read and they know all that is asked.
+func TestWholeDays(t *testing.T) {
+	r, s, _ := ready(t)
+	var requests []contract.Point
+	for i := range few + 100 {
+		requests = append(requests, point("api.request", "GET /v1/teams", contract.OK, noon().Add(time.Duration(i)*time.Second), float64(i+1)))
+	}
+	take(t, s, "backend", append(requests, point("page.view", "home", contract.OK, noon(), 1))...)
+	since, end := midnight(noon()).Add(-6*24*time.Hour), midnight(noon()).Add(24*time.Hour)
+	for name, of := range map[string]struct {
+		read   contract.Read
+		change func(*contract.AskTotals)
+	}{
+		"whole days":                        {contract.FromDays, func(*contract.AskTotals) {}},
+		"up to now":                         {contract.FromDays, func(ask *contract.AskTotals) { ask.Until = nil }},
+		"in slices of days":                 {contract.FromDays, func(ask *contract.AskTotals) { ask.Slice = 2 * oneDay }},
+		"a few points":                      {contract.FromPoints, func(ask *contract.AskTotals) { ask.Metrics = []string{"page.view"} }},
+		"from some hour on":                 {contract.FromPoints, func(ask *contract.AskTotals) { ask.Since = since.Add(time.Hour) }},
+		"until some hour":                   {contract.FromPoints, func(ask *contract.AskTotals) { ask.Until = until(end.Add(-11 * time.Hour)) }},
+		"in slices of hours":                {contract.FromPoints, func(ask *contract.AskTotals) { ask.Slice = 6 * 3600 }},
+		"one day":                           {contract.FromPoints, func(ask *contract.AskTotals) { ask.Since = midnight(noon()) }},
+		"what only the points know":         {contract.FromPoints, func(ask *contract.AskTotals) { ask.Different = "user" }},
+		"and what else":                     {contract.FromPoints, func(ask *contract.AskTotals) { ask.Maps = []string{"parts"} }},
+		"how big those were that went well": {contract.FromPoints, func(ask *contract.AskTotals) { ask.Outcomes = []contract.Outcome{contract.OK} }},
+	} {
+		ask := contract.AskTotals{Which: contract.Which{Metrics: []string{"api.request"}, Since: since, Until: &end}, By: apartBy("subject")}
+		of.change(&ask)
+		found := must[contract.Totals](t)(r.Totals(context.Background(), ask))
+		if found.Read != of.read || len(found.Totals) != 1 || found.Totals[0].Longest == nil || !found.Since.Equal(ask.Since) {
+			t.Errorf("%s: %s", name, text(found))
+		}
+	}
+}
+
+// The newest of each subject is looked for on its own last day, however long ago that is and however many points the others have.
+func TestTheNewestOfEach(t *testing.T) {
+	r, s, _ := ready(t)
+	day := 24 * time.Hour
+	points := many()
+	old := point("job.run", "playoffs", contract.OK, noon().Add(-5*day), 1)
+	bad := point("job.run", "schedule", contract.Failed, noon().Add(-3*day), 2)
+	bad.Labels = map[string]string{"status": "502"}
+	later := point("job.run", "schedule", contract.OK, noon().Add(-2*day), 3)
+	latest := point("job.run", "schedule", contract.OK, noon().Add(time.Minute), 4)
+	take(t, s, "clock", append(points, old, bad, later, latest)...)
+	ask := func(limit int, order contract.Order, narrower func(*contract.Which)) (got []string) {
+		t.Helper()
+		which := contract.Which{Metrics: []string{"job.run"}, Since: noon().Add(-20 * day), Until: until(noon().Add(2 * time.Hour))}
+		if narrower != nil {
+			narrower(&which)
+		}
+		found := must[contract.PointsKept](t)(r.Points(context.Background(), contract.AskPoints{Which: which, Each: true, Order: order, Limit: limit}))
+		if !found.Since.Equal(which.Since) {
+			t.Errorf("only back to %s", found.Since)
+		}
+		for _, p := range found.Points {
+			got = append(got, fmt.Sprintf("%s %v", p.Subject, *p.Value))
+		}
+		return got
+	}
+	for name, of := range map[string]struct {
+		got  []string
+		want string
+	}{
+		"of each":              {ask(10, contract.Newest, nil), "[live-stats 6000 schedule 4 playoffs 1]"},
+		"the two newest":       {ask(2, contract.Newest, nil), "[live-stats 6000 schedule 4]"},
+		"the largest first":    {ask(10, contract.Slowest, nil), "[live-stats 6000 schedule 4 playoffs 1]"},
+		"up to the day before": {ask(10, contract.Newest, func(w *contract.Which) { w.Subject, w.Until = "schedule", until(noon()) }), "[schedule 3]"},
+		"by a label":           {ask(10, contract.Newest, func(w *contract.Which) { w.Labels = map[string]string{"status": "502"} }), "[schedule 2]"},
+		"that failed": {ask(10, contract.Newest, func(w *contract.Which) {
+			w.Subject, w.Outcomes = "schedule", []contract.Outcome{contract.Failed}
+		}), "[schedule 2]"},
+		"of nothing": {ask(10, contract.Newest, func(w *contract.Which) { w.Subject = "nobody" }), "[]"},
+	} {
+		if fmt.Sprint(of.got) != of.want {
+			t.Errorf("%s: %v, not %s", name, of.got, of.want)
+		}
 	}
 }
 

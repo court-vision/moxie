@@ -7,10 +7,13 @@
 package reads
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -27,7 +30,9 @@ const (
 	// of that one day would be. From a disk that nobody read these days from lately, so many take some four seconds.
 	atMost = 5_000
 	// aDay has an hour to spare, for one that isn't quite now.
-	aDay       = 25 * time.Hour
+	aDay = 25 * time.Hour
+	// few is atMost for a question that the daily totals answer as well: more points than that only cost time.
+	few        = 500
 	mostTotals = 5_000
 	cutOff     = 5 * time.Second // for each query
 	// atOnce is how many pieces of the disk are asked for at the same time. One after the other, days that nobody read lately come in
@@ -60,6 +65,7 @@ func Open(url string) (*Reader, error) {
 		"default_transaction_read_only": "on",
 		"statement_timeout":             strconv.FormatInt(cutOff.Milliseconds(), 10),
 		"jit":                           "off", // compiling them takes longer than it saves
+		"effective_io_concurrency":      strconv.Itoa(atOnce),
 	} {
 		cfg.ConnConfig.RuntimeParams[name] = value
 	}
@@ -124,7 +130,7 @@ func (q *query) arg(v any) string {
 // that need every point at their places. The way of an index, which Postgres likes better as it knows nothing of the disk, fetches one
 // point, waits for it, and then fetches the next.
 func readInBlocks(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `SELECT set_config('enable_indexscan', 'off', true), set_config('effective_io_concurrency', $1, true)`, strconv.Itoa(atOnce))
+	_, err := tx.Exec(ctx, `SET LOCAL enable_indexscan = off`)
 	return err
 }
 
@@ -184,13 +190,17 @@ func (r *Reader) Points(ctx context.Context, ask contract.AskPoints) (contract.P
 		if err != nil {
 			return err
 		}
+		if ask.Each {
+			found.Points, err = newestOfEach(ctx, tx, ask, all)
+			return err
+		}
 		enough := int64(ask.Limit)
-		if ask.Order == contract.Slowest || ask.Each {
+		if ask.Order == contract.Slowest {
 			enough = 0
 		}
 		there := newest(ask.Which, all, enough)
 		// Said once: a second look is for more days of what the first one found too little of
-		inBlocks := !ask.Each && (ask.Order == contract.Slowest || rare(ask.Which, there))
+		inBlocks := ask.Order == contract.Slowest || rare(ask.Which, there)
 		if inBlocks {
 			if err := readInBlocks(ctx, tx); err != nil {
 				return err
@@ -241,30 +251,80 @@ func newest(w contract.Which, all []place, enough int64) []place {
 	return all
 }
 
+const (
+	newestFirst = "at DESC, id"
+	keptColumns = "id, at, there.service, there.metric, point.subject, outcome, value, stands_for, labels, coalesce(why, '') AS why, detail"
+)
+
 func (r *Reader) points(ctx context.Context, tx pgx.Tx, ask contract.AskPoints, there []place, all bool) ([]contract.Kept, error) {
-	const newest = "at DESC, id"
-	order := newest
+	order := newestFirst
 	if ask.Order == contract.Slowest {
 		order = "value DESC NULLS LAST, at DESC"
 	}
-	last := fmt.Sprintf(" ORDER BY %s LIMIT %d", order, ask.Limit)
-	const kept = "id, at, there.service, there.metric, point.subject, outcome, value, stands_for, labels, coalesce(why, '') AS why, detail"
 	var q query
-	var sql string
-	switch {
-	case ask.Each:
-		const each = "there.service, there.metric, point.subject"
-		sql = "SELECT * FROM (SELECT DISTINCT ON (" + each + ") " + kept + q.first(ask.Which, there, newest, 1) + " ORDER BY " + each + ", at DESC) AS each"
-	case all:
-		sql = "SELECT " + kept + q.from(ask.Which, there)
-	default:
-		sql = "SELECT " + kept + q.first(ask.Which, there, order, ask.Limit)
+	sql := "SELECT " + keptColumns
+	if all {
+		sql += q.from(ask.Which, there)
+	} else {
+		sql += q.first(ask.Which, there, order, ask.Limit)
 	}
-	rows, err := tx.Query(ctx, sql+last, q.args...)
+	rows, err := tx.Query(ctx, sql+fmt.Sprintf(" ORDER BY %s LIMIT %d", order, ask.Limit), q.args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.AppendRows([]contract.Kept{}, rows, pgx.RowToStructByPos[contract.Kept])
+}
+
+// newestOfEach is one point of each subject, however busy it is: the newest of its last day. Only where that day has none that was
+// asked for, because of a label or of where the window begins or ends, is the day before it looked at.
+func newestOfEach(ctx context.Context, tx pgx.Tx, ask contract.AskPoints, all []place) ([]contract.Kept, error) {
+	type subject struct{ service, metric, name string }
+	found, has := []contract.Kept{}, map[subject]bool{}
+	for left := all; len(left) > 0; {
+		var now, before []place
+		asked := map[subject]bool{}
+		for _, p := range left {
+			of := subject{p.Service, p.Metric, p.Subject}
+			switch {
+			case has[of]:
+			case asked[of]:
+				before = append(before, p)
+			default:
+				now, asked[of] = append(now, p), true
+			}
+		}
+		if len(now) == 0 {
+			break
+		}
+		var q query
+		rows, err := tx.Query(ctx, "SELECT "+keptColumns+q.first(ask.Which, now, newestFirst, 1), q.args...)
+		if err != nil {
+			return nil, err
+		}
+		from := len(found)
+		if found, err = pgx.AppendRows(found, rows, pgx.RowToStructByPos[contract.Kept]); err != nil {
+			return nil, err
+		}
+		for _, p := range found[from:] {
+			has[subject{p.Service, p.Metric, p.Subject}] = true
+		}
+		left = before
+	}
+	slices.SortFunc(found, func(a, b contract.Kept) int {
+		if ask.Order == contract.Slowest {
+			return cmp.Or(cmp.Compare(size(b), size(a)), b.At.Compare(a.At))
+		}
+		return cmp.Or(b.At.Compare(a.At), bytes.Compare(a.ID[:], b.ID[:]))
+	})
+	return found[:min(len(found), ask.Limit)], nil
+}
+
+// size is a point's value, and less than any for one that has none.
+func size(p contract.Kept) float64 {
+	if p.Value == nil {
+		return math.Inf(-1)
+	}
+	return *p.Value
 }
 
 // rare says that most of the points at those places aren't asked for, so that even the newest few take a look at a lot of them.

@@ -29,13 +29,35 @@ func apart(ask contract.AskTotals, by contract.Apart) bool { return slices.Conta
 
 // daily says whether the daily totals can answer it, if not in everything.
 func daily(ask contract.AskTotals) bool {
-	return len(ask.Outcomes) == 0 && len(ask.Labels) == 0 && ask.Of == "" &&
-		!apart(ask, contract.ByOutcome) && !apart(ask, contract.ByWhy) && len(ask.ByLabels) == 0
+	return len(ask.Labels) == 0 && ask.Of == "" && !apart(ask, contract.ByWhy) && len(ask.ByLabels) == 0
 }
 
-// Totals answers from the points where they are all still here and few enough to read. Where they aren't it answers from the daily
-// totals, or, if those can't tell, from the points of as many of the last days as may be read. Points that are few enough and take too
-// long all the same are ErrTooSlow, but for a window of days that the daily totals can answer.
+// byOutcome says whether it is about some of the outcomes, or about each. The daily totals know how many there were of each and when,
+// and not how big they were.
+func byOutcome(ask contract.AskTotals) bool {
+	return len(ask.Outcomes) > 0 || apart(ask, contract.ByOutcome)
+}
+
+// asWell says whether the daily totals answer it as well as the points do, with sizes within 5%: it is for some whole days, up to now or
+// not, and asks for nothing that they don't know.
+func (r *Reader) asWell(ask contract.AskTotals) bool {
+	whole := ask.Since.Equal(midnight(ask.Since)) && (ask.Until.Equal(midnight(*ask.Until)) || r.now().Sub(*ask.Until) < time.Minute)
+	return whole && ask.Until.Sub(ask.Since) > aDay && ask.Slice%oneDay == 0 &&
+		daily(ask) && !byOutcome(ask) && ask.Different == "" && len(ask.Maps) == 0
+}
+
+// over says whether there are more points at those places than that.
+func over(at []place, than int64) bool {
+	for _, p := range at {
+		than -= p.Points
+	}
+	return than < 0
+}
+
+// Totals answers from the points where they are all still here and few enough to read. Where they aren't, or where the daily totals say
+// it as well with less to read, it answers from those. If those can't tell, it answers from the points of as many of the last days as may
+// be read. Points that are few enough and take too long all the same are ErrTooSlow, but for a window of days that the daily totals can
+// answer.
 func (r *Reader) Totals(ctx context.Context, ask contract.AskTotals) (contract.Totals, error) {
 	which, err := r.ends(ask.Which)
 	if err != nil {
@@ -51,7 +73,7 @@ func (r *Reader) Totals(ctx context.Context, ask contract.AskTotals) (contract.T
 			return err
 		}
 		there := newest(kept, all, 0)
-		if (len(there) < len(all) || kept.Since != ask.Since) && daily(ask) {
+		if (len(there) < len(all) || kept.Since != ask.Since || (over(there, few) && r.asWell(ask))) && daily(ask) {
 			found, err = r.byDay(ctx, tx, ask)
 			return err
 		}
@@ -369,28 +391,51 @@ func fromDays(ctx context.Context, tx pgx.Tx, ask contract.AskTotals) ([]contrac
 		if err := rows.Scan(&day, &service, &metric, &subject, &ok, &refused, &failed, &values, &sum, &longest, &raw); err != nil {
 			return nil, err
 		}
-		of := &row{}
-		if apart(ask, contract.ByService) {
-			of.Service = service
+		total := func(went contract.Outcome) (*row, string) {
+			of := &row{}
+			if apart(ask, contract.ByService) {
+				of.Service = service
+			}
+			if apart(ask, contract.ByMetric) {
+				of.Metric = metric
+			}
+			if apart(ask, contract.BySubject) {
+				of.Subject = subject
+			}
+			if apart(ask, contract.ByOutcome) {
+				of.Outcome = went
+			}
+			if ask.Slice > 0 {
+				of.slice = day.Unix() / int64(ask.Slice)
+			}
+			key := of.key()
+			if all[key] == nil {
+				all[key], sizes[key] = of, &histogram{}
+			}
+			all[key].LastDay = max(all[key].LastDay, dayOf(day))
+			return all[key], key
 		}
-		if apart(ask, contract.ByMetric) {
-			of.Metric = metric
+		if !byOutcome(ask) {
+			of, key := total("")
+			of.OK, of.Refused, of.Failed = of.OK+ok, of.Refused+refused, of.Failed+failed
+			if err := sizes[key].add(values, sum, longest, raw); err != nil {
+				return nil, err
+			}
+			continue
 		}
-		if apart(ask, contract.BySubject) {
-			of.Subject = subject
-		}
-		if ask.Slice > 0 {
-			of.slice = day.Unix() / int64(ask.Slice)
-		}
-		key := of.key()
-		if all[key] == nil {
-			all[key], sizes[key] = of, &histogram{}
-		}
-		total := all[key]
-		total.OK, total.Refused, total.Failed = total.OK+ok, total.Refused+refused, total.Failed+failed
-		total.LastDay = max(total.LastDay, dayOf(day))
-		if err := sizes[key].add(values, sum, longest, raw); err != nil {
-			return nil, err
+		for went, times := range map[contract.Outcome]int64{contract.OK: ok, contract.Refused: refused, contract.Failed: failed} {
+			if times == 0 || (len(ask.Outcomes) > 0 && !slices.Contains(ask.Outcomes, went)) {
+				continue
+			}
+			of, _ := total(went)
+			switch went {
+			case contract.OK:
+				of.OK += times
+			case contract.Refused:
+				of.Refused += times
+			default:
+				of.Failed += times
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {

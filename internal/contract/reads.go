@@ -135,7 +135,7 @@ const (
 func (Read) Schema(r huma.Registry) *huma.Schema {
 	return words(r, "Read", "Where an answer comes from.", [][2]string{
 		{"points", "Every point was read."},
-		{"days", "There are too many of them to read, or some are gone, so these are the daily totals. A size is within 5% then, the window is whole UTC days, a slice of time is a day at least, and what the totals don't know (first, last, different, maps) is left out."},
+		{"days", "There are too many of them to read, some are gone, or the daily totals say it as well: these are those. A size is within 5% then, the window is whole UTC days, a slice of time is a day at least, and what the totals don't know (first, last, different, maps, and the sizes of one outcome) is left out."},
 	})
 }
 

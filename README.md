@@ -81,7 +81,9 @@ A month of points is hundreds of megabytes, on a database that others need. So t
 five seconds, and more than a day is read point by point only if that is 5,000 points at most. Else the answer comes from the daily
 totals, and says so (`read`), or, for what the totals don't know, from as many of the last days as may be read (`since`), the last
 of which is always read whole. If five seconds weren't enough for so few, the daily totals answer too, for more than a day; what they
-don't know is a 504 then.
+don't know is a 504 then. Over whole days they answer at once where they know all that is asked, unless there are 500 points or less.
+
+The newest point of each subject is read in one step for each, whatever the window: the daily totals say on which day that is.
 
 What counts is the disk: the points of a metric lie all over their day, and a day that nobody looked at lately isn't in memory. So a
 read that needs every point asks for 16 pieces of the disk at a time, in the order they lie in. One by one, 700 points took the
