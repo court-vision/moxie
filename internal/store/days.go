@@ -8,7 +8,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,12 +18,33 @@ import (
 // is within 5%.
 const Steps = 8
 
-// Bucket is the one that a value falls in. Zero and less have one of their own.
+// Bucket is the one that a value falls in: b and which it is, n for one below zero, and zero has its own. Until December 31, 2026 all
+// below zero were in zero's.
 func Bucket(value float64) string {
-	if value <= 0 {
+	if value == 0 {
 		return "0"
 	}
-	return "b" + strconv.Itoa(int(math.Floor(math.Log2(value)*Steps)))
+	sign := "b"
+	if value < 0 {
+		sign = "n"
+	}
+	return sign + strconv.Itoa(int(math.Floor(math.Log2(math.Abs(value))*Steps)))
+}
+
+// middle is the value that a bucket stands for.
+func middle(bucket string) float64 {
+	if bucket == "0" {
+		return 0
+	}
+	b, err := strconv.Atoi(bucket[1:])
+	if err != nil {
+		return 0
+	}
+	size := math.Exp2((float64(b) + 0.5) / Steps)
+	if bucket[0] == 'n' {
+		return -size
+	}
+	return size
 }
 
 // Percentile is the value that such a share of them are at or under, as a histogram tells it, which takes a value for the middle of its
@@ -37,11 +57,7 @@ func Percentile(buckets map[string]int64, share float64) (float64, bool) {
 	}
 	var all []sized
 	for name, n := range buckets {
-		size := 0.0
-		if b, err := strconv.Atoi(strings.TrimPrefix(name, "b")); err == nil && name != "0" {
-			size = math.Exp2((float64(b) + 0.5) / Steps)
-		}
-		all = append(all, sized{size, n})
+		all = append(all, sized{middle(name), n})
 	}
 	slices.SortFunc(all, func(a, b sized) int { return cmp.Compare(a.size, b.size) })
 	var many int64

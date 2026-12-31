@@ -537,10 +537,17 @@ func TestTheRoleCanDoNothingElse(t *testing.T) {
 }
 
 func TestBucket(t *testing.T) {
-	for value, want := range map[float64]string{0: "0", -3: "0", 1: "b0", 1.05: "b0", 2: "b8", 100: "b53", 0.5: "b-8"} {
+	for value, want := range map[float64]string{0: "0", -3: "n12", 1: "b0", 1.05: "b0", 2: "b8", 100: "b53", 0.5: "b-8"} {
 		if got := Bucket(value); got != want {
 			t.Errorf("%v is in %s, not %s", value, got, want)
 		}
+	}
+}
+
+func TestPercentileBelowZero(t *testing.T) {
+	low, any := Percentile(map[string]int64{Bucket(-10): 599, Bucket(0): 1, Bucket(10): 1}, 0.5)
+	if !any || math.Abs(low+10) > 0.5 {
+		t.Errorf("half are at or under %v, not about -10", low)
 	}
 }
 
